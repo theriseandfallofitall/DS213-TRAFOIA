@@ -22,8 +22,8 @@ browser GUI and wait for other commands to end first.
 
 ## Measure
 
-1. `scope_ping`. The reply names the firmware.
-2. `scope_status` and note the settings you will change.
+1. `scope_ping` checks the link.
+2. `scope_status` names the firmware; note the settings you will change.
 3. Unknown voltage: first `scope_configure({"CPA": "DC", "RNA": "10V"})` and read Vavg, Vmax and Vmin. Then
    `scope_autoset` finds the signal. It takes a few seconds and picks V/div, time/div and trigger. Otherwise
    `scope_configure({"RNA": "1V", "TIM": "500uS", "CPA": "DC"})`. `scope_list_items` has every name and value.
@@ -45,7 +45,7 @@ browser GUI and wait for other commands to end first.
 | Steady voltage | `mode="DC", params={"offset": 1200}` (mV, approximate) |
 | Five cycles, again | `mode="BURST", params={"freq": 1000, "count": 5}`, then `mode="FIRE"` |
 | Send serial text | `mode="UART", params={"baud": 9600, "gap": 100}, text="Hello\r\n"` |
-| Own waveform | copy `WAVE0.TXT`-`WAVE9.TXT` to the scope's disk, `scope_user_wave(n)`, then `mode="USER"` |
+| Own waveform | copy `WAVE0.TXT`-`WAVE9.TXT` to the scope's disk, `scope_user_wave(n)`, then `mode="USER", params={"freq": 1000}` |
 
 Also `TRI SAW NOISE PULSE SWEEP AM FM TRACE IR SERVO`; the tool's own description lists their parameters.
 Make a waveform file with `tools/usb_files/make_usb_files.py`.
@@ -64,7 +64,7 @@ It is refused while the decode screen is open on the scope; `scope_term_buffer` 
 | Gain against frequency | `python DS213-TRAFOIA/host/bode.py`: OUT to the circuit and CH A, circuit output to CH B |
 | Main screen, colours, text | `scope_layout`, `scope_theme`, `scope_text_size` |
 | Save on the scope's disk | `scope_file_action`; an existing number is refused, take another |
-| Full backup to the PC | `python DS213-TRAFOIA/host/flash_usb.py --backup-only`, about 12 minutes |
+| Full backup to the PC (Windows) | `python DS213-TRAFOIA/host/flash_usb.py --backup-only`, about 12 minutes |
 | Install firmware | the `ds213-flash` skill |
 
 **Backups hold the scope's own licence number and vendor code.** They stay in the git-ignored
@@ -73,7 +73,7 @@ It is refused while the decode screen is open on the scope; `scope_term_buffer` 
 ## When it does not answer
 
 1. Another program is using it, or PC link is off (Menu, Device, PC link).
-2. A menu question or the decode screen is open on the scope: ask the user to press Menu.
+2. A menu question is open on the scope: ask the user to press Menu. The decode screen: ask them to hold Menu.
 3. Windows lists it with an error: unplug and replug USB.
 4. `error -71` on Linux: J-Link or SWD leads are still on the pads that USB shares. Remove them.
 

@@ -5,7 +5,7 @@ The firmware and PC tools. Goal and rationale: [`../docs/DESIGN.md`](../docs/DES
 A working copy of the **OEM DS213 oscilloscope application source, V1.22** (by Miniware / e-Design); the
 pristine archive is `factory-images/DS213_APP_V1_22 code.zip`. It runs directly under the DS213 DFU
 bootloader, links to `0x08008000` and calls `__BiosInit @0x08000101` to fill the `HwDrvDef Hw`
-hardware-driver struct. The present build is revision 8, about 131 KB of the 224 KB app slot.
+hardware-driver struct. The present build is revision 8, about 134 KB of the 224 KB app slot.
 
 ## Build
 

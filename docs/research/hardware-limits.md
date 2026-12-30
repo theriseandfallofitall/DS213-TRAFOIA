@@ -39,7 +39,7 @@ The schematic `docs/DS213 V2.0_SCH.pdf` is **one page**, so locations below are 
 5. **DAC codes 273-3822, at most 1 MS/s, DAC channel 1 only.** DAC channel 2 is PA5, which is a CH A range line.
 6. **Never select 0.2 V/div or finer unless the input is already known to be within +/-3 V.** Applies to every automatic range change.
 7. **Never repurpose PB8-PB11** or write whole GPIO ports. Only PA2 (BSRR bits 2 and 18) may be toggled for output.
-8. **Leave TIM1, TIM3, TIM4, TIM5, TIM8 alone.** TIM2 and TIM7 belong to the generator. TIM6, USART2 and DMA1 are free.
+8. **Leave TIM1, TIM3, TIM4, TIM5, TIM8 alone.** TIM2, TIM6, TIM7, USART2 and DMA1 channels 2 and 7 belong to the generator.
 9. **No automatic function writes flash.** Sweeps must not change saved settings.
 
 ## Output stage
@@ -100,7 +100,7 @@ Rules:
 
 ## Timers, DMA and pins
 
-BIOS column is from the dump, cross-checked with schematic pin labels. The app itself uses only SysTick and the USB interrupt **[C]**.
+BIOS column is from the dump, cross-checked with schematic pin labels. The app's own interrupts are SysTick, USB and TIM6 (`GenX.c`) **[C]**.
 
 | Resource | Used by | New use |
 |---|---|---|
@@ -109,12 +109,12 @@ BIOS column is from the dump, cross-checked with schematic pin labels. The app i
 | TIM3_CH1, PA6 | Backlight | No |
 | TIM4_CH1, PB6 | Buzzer | No |
 | TIM5_CH1/CH2, PA0/PA1 | CH B / CH A offset PWM, 1024 steps | No |
-| TIM6 | Free | Gating, pattern clock (DMA2 channel 3) |
+| TIM6 | Generator (`GenX.c`) | Gating, pattern clock (DMA2 channel 3) |
 | TIM7 + DMA2 channel 4 | DAC playback | Generator only |
 | TIM8_CH4, PC9 | Charge LED | No |
 | DMA2 channel 1 | BIOS screen clear (`pClrScrn`) and LCD DMA calls | No |
-| DMA1 | Clock on, no use found | Channel 1 or 2 with TIM2, channel 7 with USART2_TX |
-| USART2 | Free. The `USB_SCI` BIOS device only drives USB pins PA11/PA12 | TX on PA2 |
+| DMA1 | Generator (channels 2 and 7) | Channel 1 or 2 with TIM2, channel 7 with USART2_TX |
+| USART2 | Generator (`GenX.c`). The `USB_SCI` BIOS device only drives USB pins PA11/PA12 | TX on PA2 |
 
 - Other units may carry another BIOS. **Before touching a register directly, compare the `Hw` pointers** (`pFout_TIM_PSC` = 0x40000028, `pFout_DMA_PSC` = 0x40001428, `pFout_DMA_CNT` = 0x40020448, `pFout_mV_DAC` = 0x40007408) and refuse if they differ.
 - UART: turn TIM2 CC3E off, then enable only the transmitter. USART2_RX is PA3, a CH A range line; CTS, RTS and CK are PA0, PA1 and PA4. All must stay disabled.

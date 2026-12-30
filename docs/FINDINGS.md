@@ -1,9 +1,19 @@
 # Findings — DS213 hardware, flash map, recovery, status
 
 Technical facts and constraints discovered working with the Miniware DS213. Canonical status for the
-firmware is here; the live feature/gate detail is in `DS213-TRAFOIA/README.md`.
+firmware is here; the feature tour is in [FEATURES.md](FEATURES.md).
 
-## Status (2026-06-13): scope — WORKING, all goals met
+## Status (2026-12-30): revision 8 released as v2.0.0, all goals met
+
+Open:
+
+- The settings live in one flash sector. Losing power during a save falls back to the defaults; a second copy would prevent it.
+- Not tried with real parts: the servo mode, the user-timing mode, Bode plots with a circuit. The free stack was not measured.
+- Not tried with a real scope: the installer page on macOS or Linux, or in Edge. The rest is in [manual-tests.md](manual-tests.md).
+- `ds213ctl.py disk-backup` blames old firmware when the scope is only busy. After a failed restart `flash_usb.py --restore-disk` is
+  skipped without saying so.
+
+### How it works
 
 `DS213-TRAFOIA/` builds the Miniware OEM scope app (V1.22) from source on Linux (`build.sh`,
 `arm-none-eabi-gcc` 13.2.1), DFU-flashed to `0x08008000`, and boots the scope UI. A host **control
@@ -12,14 +22,14 @@ own measurements, drives position/trigger, and grabs a true device screenshot �
 keeps running. It rides a **reserved sector of the USB mass-storage disk** (no new USB descriptor → no
 enumeration risk). Verified on hardware: `host/selftest.py` 102/102 (revision 8, 2026-12-30), device-free
 `host/test_wire.py` 57/57. Both project goals (standalone scope + live LLM control), plus the PC GUI (`host/gui.py`), are
-met. Mailbox LBAs (8 MB / 4096-block disk): cmd `blkcount-3` (=2045), rsp `blkcount-4` (=2044) —
+met. Mailbox LBAs (8 MB disk, 2048 blocks of 4 KB): cmd `blkcount-3` (=2045), rsp `blkcount-4` (=2044) —
 firmware reports `SectorAmnt` as the LAST LBA, so the Linux block count = firmware `SectorAmnt + 1`.
 
 The standalone scope also gained **front-panel long-presses** (HW-verified 2026-06-13): hold **Run** =
 AUTO SET (autoscale + centre + trigger), hold **Menu** = ZERO ALL (tracks + cursors to default), hold
 **Ch** = UART/SPI/I2C protocol decode (modal screen; also drivable headlessly via `DDEC`/`scope_decode`). The 2026-06-14 hardware
 check on a live 9600 UART counter was of the decoder that revision 8 replaced.
-See "Firmware internals" below, `DS213-TRAFOIA/README.md`, and the canonical decode description in
+See "Firmware internals" below, [FEATURES.md](FEATURES.md), and the canonical decode description in
 `CLAUDE.md`.
 
 **Zero-offset auto-calibration** (HW-verified 2026-06-13): the trace baseline shifted when changing V/div
@@ -37,7 +47,7 @@ defaults railed them too). An analog-range limit of the two most sensitive range
 Selected OEM-changelog features were back-ported (HW-verified 2026-06-13, no vendor source): **10x
 probe** as two extra coupling stops `DC10`/`AC10` on `CPA`/`CPB` (`Val>=3` → shown V/div label and
 every measured voltage scale x10; display-only, calibration untouched — confirmed exactly ×10 on
-hardware), and a **SaveBuf/SaveCSV anti-freeze** bound on the FPGA buffer-full poll. The ADC-model
+hardware; `DC100`/`AC100` do the same ×100), and a **SaveBuf/SaveCSV anti-freeze** bound on the FPGA buffer-full poll. The ADC-model
 parameter-table selection (V1.24/V1.26) was *not* reproduced: it needs the vendor's per-ADC
 `Diff[]`/`Gain[]`/`Slope[]` constants, absent from any source here. Live `selftest.py` passes in full with
 the generator OUT looped to CH A, or to CH B with `--wire B` (the gen check now measures under DC — AC overshoot used to red 3 of
@@ -61,9 +71,8 @@ never enumerated RPC on hardware); it is recoverable from git history if ever ne
 
 ## Pinout (physical ↔ MCU)
 
-- **No spare digital ports.** An earlier version of this page listed P1–P4 on `PB10`, `PB11`, `PB8` and `PB9`.
-  The schematic shows no such connector, and driving those pins is harmful: `PB8` holds the power on, `PB9`
-  enables the ADC and the -3 V rail, `PB10` and `PB11` are FPGA lines. The only output is OUT (`PA4` DAC or
+- **No spare digital ports.** The schematic shows no P1–P4 connector, and driving `PB8`–`PB11` is harmful:
+  `PB8` holds the power on, `PB9` enables the ADC and the -3 V rail, `PB10` and `PB11` are FPGA lines. The only output is OUT (`PA4` DAC or
   `PA2` timer). Limits: [research/hardware-limits.md](research/hardware-limits.md).
 - **Analog inputs:** CH1 (A, yellow) and CH2 (B, blue).
 - **SWD / USB (shared):** `SWD` pad = SWDIO = `PA13` (pin 72), `SWC` pad = SWCLK = `PA14` (pin 76).
@@ -80,7 +89,8 @@ that the device boots the stock UI normally.
 
 - Recovery tooling: `recovery/factory_ds213/swd_flash.ps1` (`-Probe` to verify attach, no arg to
   flash), `swd_probe.jlink`, `swd_flash_factory.jlink`. Flashes `STMU_213_018.bin` → `0x08070000`
-  (verified) + a factory app `.hex`; leaves the DFU bootloader untouched.
+  (verified) + a factory app `.hex`; leaves the DFU bootloader untouched. `swd_flash.ps1` holds the path of
+  `JLink.exe`: set it for your PC first.
 - The factory FPGA payload is version-independent: `STMU_213_018.bin` is byte-identical across factory
   APP 1.24/1.26/1.27, and `FPGA_CFG.ADR` = `0x08070000` in all. Only the write *method* (SWD vs DFU)
   matters, not the app version.
@@ -105,8 +115,8 @@ SWD-alive method if the 2-button mode ever fails.
   app flash is fully reversible — re-flash any APP `.hex` (e.g. `DS213-TRAFOIA/build/DS213_GCC.hex`)
   or run the full stock restore: `recovery/factory_ds213/FLASH_PROCEDURE.md`.
 - On Linux flashing uses `recovery/dfuload/dfuload`; on Windows, `recovery/dfu_write_windows.py`
-  (large `.hex` needs the raw writer — a plain Windows file copy is renamed `.ERR`). `.ADR` files copy
-  fine; `.bin` needs the raw writer too.
+  (`flash_usb.py` uses it; a `.hex` needs the raw writer: a plain file copy can be renamed `.ERR`, or ignored and still renamed `.RDY`). `.ADR` files copy
+  fine; `.bin` needs a raw write too (`recovery/factory_ds213/flash_factory.py`).
 - **How the bootloader (V3.73C) takes a `.hex`**, read from its code (handler at `0x080001A8`, directory scan at
   `0x08000560`) and confirmed on a scope on 2026-12-30:
   - It parses and programs each data sector as it arrives, in the order it arrives, wherever it lies on the disk. It erases
@@ -123,10 +133,9 @@ SWD-alive method if the 2-button mode ever fails.
 
 ## Firmware build notes
 
-- `-Os` plus `-fno-unwind-tables` / `-fno-asynchronous-unwind-tables` keep the image small and free of
-  unsupported exception metadata; the linker script `STM32F103VCT6_APP.ld` links the APP at
+- The `Makefile` builds with `-Og`; the linker script `STM32F103VCT6_APP.ld` links the APP at
   `0x08008000`. The scope tree builds with `arm-none-eabi-gcc` via its own `Makefile`/`build.sh`
-  on Linux (Windows→Linux build fixes are documented inline in `build.sh`).
+  on Linux and Windows (Windows→Linux build fixes are documented inline in `build.sh`).
 
 ## Firmware internals (key scan, acquisition, trace orientation)
 
@@ -134,7 +143,8 @@ Non-obvious facts learned adding the front-panel AUTO SET:
 
 - **Keys / long-press.** `Sys.c SysInt()` is the 1 ms tick; keys are scanned every 20 ms into `nKeySt`
   (active-low bits K1=0x1..K4=0x8), with press edges in `KeyAct` bits 4–7 (`Kn_ACTn`) and release in
-  bits 8–11. K1 = Run/Hold, K2 = pop menu, K3 = trigger-source, K4 = the shift modifier (`K4+Kx` combos).
+  bits 8–11. K1 = Run/Hold, K2 = quick shelf, K3 = source or channel of the selected item, K4 = trigger-level
+  tap and shift modifier (`K4+Kx` combos).
   Long-press is a project addition: a key held ~0.7 s (35 × 20 ms) sets the `LongKey` global, consumed
   in `PollControl()` → `AutoSet()` (K1) / `ResetChannels()` (K2) / `DecodeMode()` (K3). The **K4+K3**
   short combo (in `Main.c`) runs `Correction()` (zero-offset auto-calibration); the factory gated it

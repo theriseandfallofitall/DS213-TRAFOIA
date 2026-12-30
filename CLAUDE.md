@@ -34,7 +34,7 @@ pin map and image here assumes DS213 hardware.
 - `release/` — ready-to-use artifacts: `DS213_scope.hex`, `SHA256SUMS.txt`, `run-gui.sh`, `mcp.json`.
 - `docs/` — `DESIGN.md` (goal/rationale), `FINDINGS.md` (hardware, pinout, flash map, recovery,
   status), `INSTALL.md` (flash + deps + MCP setup), `FEATURES.md` (annotated feature/patch tour),
-  `CREDITS.md`. Board schematic: `DS213 V2.0_SCH.pdf` (root).
+  `CREDITS.md`. Board schematic: `docs/DS213 V2.0_SCH.pdf`.
 
 ## Build / flash / test
 
@@ -73,7 +73,7 @@ python3 DS213-TRAFOIA/host/test_wire.py                  # wire format, no scope
   `reboot` (RST warm-reboot, into APP not DFU), `decode_log` / `term_buffer` (last decode text / shell),
   `get_diff` / `set_diff` (per-range zero-offset trim), `screenshot` (reconstructed),
   `device_screenshot` (true LCD GRAM), and `decode` (headless UART/SPI/I2C protocol decode over USB —
-  the on-device decode engine, driven remotely; the device must be off the front-panel decode modal). Registered in root `.mcp.json`, launched via `.venv/bin/python`.
+  the on-device decode engine, driven remotely; the device must be off the front-panel decode modal). Registered in root `.mcp.json`, launched with `uv run python`.
 
 ## Control channel (`Program/APP/Control.c` + `host/ds213ctl.py`)
 
@@ -94,7 +94,7 @@ Command set:
   reachable via `SET`.
 - `GDIF`/`SDIF <ch> <range> [val]` — read/set the per-range zero-offset coeff `Diff[ch][range]` over USB
   (host-side offset trim + cal diagnostics, more authority than the on-device `Menu[CAL]` knob). Host:
-  `ds213ctl.py getdiff/setdiff`, `Scope.get_diff()`/`set_diff()`. Not exposed over MCP.
+  `ds213ctl.py getdiff/setdiff`, `Scope.get_diff()`/`set_diff()`; MCP `scope_get_diff`/`scope_set_diff`.
 - `SCRN`/`SROW` — LCD GRAM read-back → true device-screen screenshot (`devshot`; 400×240 in ~6.7 s;
   panel is BGR565 and GRAM reads bottom-to-top, both undone in `screenshot.device_image`).
 - `CAL` — run the factory zero-offset auto-calibration (`Correction()`): recomputes the per-range
@@ -106,13 +106,12 @@ Command set:
   it is bounded by the host to 20 seconds and restores the previous calibration on unstable/noisy,
   SPI-fault, or out-of-limit failure.
 - `DTEST` → `DTEST 7` when the deterministic synthetic UART/SPI/I²C decoder vectors all pass.
-  Host invocation: `python3 DS213-TRAFOIA/host/ds213ctl.py dtest`. This does not test an
-  external input or wiring.
+  Host invocation: `python3 DS213-TRAFOIA/host/ds213ctl.py dtest`.
   This is an in-firmware decoder self-test, not an external-input or wiring test.
 - `DLOG` — export the **last on-device protocol decode** (UART/SPI/I2C) as a text log (header + ASCII
   line + tagged hex line) into the response sector. The modal `DecodeMode()` keeps its byte store after
   exit, so the host fetches it post-decode (no FatFs on the device → the host writes the file). Host:
-  `ds213ctl.py decode-log [-o file]`, `Scope.decode_log()`. Not exposed over MCP.
+  `ds213ctl.py decode-log [-o file]`, `Scope.decode_log()`; MCP `scope_decode_log`.
 - `DDEC <proto> <baudIx> <src>` — run ONE protocol decode **headlessly** (no front-panel modal,
   same trigger-aligned + auto-timebase engine as `DecodeMode()`) and return the decoded data bytes
   raw in the response sector. proto 0=UART/1=SPI/2=I2C; baudIx 0=AUTO else index into
@@ -146,7 +145,7 @@ Command set:
 - `PING` → `PONG`.
 
 `CAPA`/`SCRN`/`SROW` need the rebuilt hex flashed; the host auto-detects and falls back on older
-firmware. Transport is fast + validated: response reads use a persistent `O_DIRECT` fd (~6 ms, fresh)
+firmware. Transport is fast + validated: on Linux, response reads use a persistent `O_DIRECT` fd (~6 ms, fresh)
 and every reply is matched to its command (verb+args+seq) — a 2-ch GUI frame is ~103 ms (~10 Hz).
 
 ## Firmware behaviour added on top of OEM
@@ -161,8 +160,8 @@ and every reply is matched to its command (verb+args+seq) — a 2-ch GUI frame i
   `CleanParamDir()` (called at boot from `Main.c`) one-time-purges the stale `<SN>.PRM`/`.BAK` dir
   entries (writes a dir sector only when it changed → no wear once clean). `SettingsSum()` excludes the
   live `BTY` battery item so a battery voltage on a threshold can't churn the dirty-check.
-- **PC link is togglable** in the long-press settings menu (`SPCL` Pop entry) — OFF makes the control
-  sectors behave as plain disk (host can't talk; only the device menu can re-enable).
+- **PC link is togglable** in the settings menu (Menu, Device, PC link; `SPCL` Pop entry) — OFF makes the firmware
+  ignore the host: command writes are swallowed, never run (only the device menu can re-enable).
 - **Zero-offset auto-calibration is reachable again** (`Main.c` K3 handler): the factory wired its
   `Correction()` cal to **hold K4 + tap K3**, but gated it behind `Hw.LicenceOk` — unlicenced units
   *powered off* on that combo instead of calibrating, leaving the per-range `Diff[]`/`Slope[]` offsets
@@ -171,11 +170,11 @@ and every reply is matched to its command (verb+args+seq) — a 2-ch GUI frame i
   (`Menu[CAL]` remains the *manual* per-range offset trim — encoder adjusts `Diff[Track][Range]`.)
 - Default speaker volume 10%. Migration uses an `APP_VER` byte in the PRM so calibration is preserved
   (no `PARAM_VER` bump).
-- **10x probe attenuation** (OEM V1.26/V1.27 changelog): the per-channel coupling item (`CPA`/`CPB`)
-  gains two entries — `DC10`/`AC10` (`COUPLER[]` is now 5 wide, `Menu[CPx].Max`=4). When a channel's
-  coupling is `Val>=3` the SHOWN V/div label (`V_RANGE_X10[]`) and every computed/measured voltage
-  scale x10 (`UpdtMainMenu` and `Control.c MeasChannel`) — display-only; the analog gain/`Gain[]`/
-  `Diff[]`/`Slope[]` calibration is unchanged. `Value & 1` already maps DC10→DC, AC10→AC in
+- **10x/100x probe attenuation** (x10 is in the OEM V1.26/V1.27 changelog): the per-channel coupling item (`CPA`/`CPB`)
+  also has `DC10`/`AC10`/`DC100`/`AC100` (`COUPLER[]` is 7 wide, `Menu[CPx].Max`=6). `ProbeFactor()` gives x10 for
+  `Val` 3-4 and x100 for 5-6; the SHOWN V/div label (`V_RANGE_X10[]`/`V_RANGE_X100[]`) and every computed/measured
+  voltage scale with it (`UpdtMainMenu` and `Control.c MeasChannel`) — display-only; the analog gain/`Gain[]`/
+  `Diff[]`/`Slope[]` calibration is unchanged. `Value & 1` already maps the DC entries to DC and the AC entries to AC in
   `CtrlUpdate`, so the hardware path is untouched. Selectable on the device coupling knob, via the GUI
   coupling dropdown, or `SET CPA AC10`; persists with the normal menu save (no extra PRM field).
 - **SaveBuf/SaveCSV anti-freeze** (OEM V1.26 changelog): the `while(~St & FULL)` FPGA "buffer full"
@@ -201,16 +200,15 @@ and every reply is matched to its command (verb+args+seq) — a 2-ch GUI frame i
   `Track[]` while blocking, then `TimeMeasur()` for the primary channel's cycle width in px, and steps
   `TIM` so a period spans ~`AUTO_CYC_MIN..MAX` (80..220 of 360px ≈ 2-4 cycles) — a faster timebase widens
   each cycle, slower narrows it; when <1 cycle frames (cycle reads 0) it steps slower to pull cycles in,
-  and on a genuinely aperiodic line (e.g. UART) it restores the entry timebase. The host-side GUI **Auto
-  Set** button (`gui.py` `autoset()`) remains as an alternative (frequency-table timebase pick).
+  and on a genuinely aperiodic line (e.g. UART) it restores the entry timebase.
 - **Front-panel ZERO ALL** (`Control.c` `ResetChannels()`): **hold Menu (K2) ~0.7 s** — all tracks back
   to screen centre (`Yn`→100, `Vt`→128). The V cursors also move to the screen middle (`V_1`=112,
   `V_2`=87 — straddling 100, factory 25px gap kept); the T cursors stay at the factory columns
   (`T_1`=90, `T_2`=120).
 - **Extended signal generator** (`Sys.c` `GenApply`/`GenTick`, OUT/FRQ knobs): the OUT wave list grows
-  from 4 to 8 — `Sin/Tri/Saw/Sqr` plus `Pul25`/`Pul75` (25%/75%-duty pulses; the square `CCR` is now
+  from 4 to 9 — `Sin/Tri/Saw/Sqr` plus `Pul25`/`Pul75` (25%/75%-duty pulses; the square `CCR` is now
   `(ARR+1)*GenDuty/100`, OEM was a fixed 50%), `Noise` (analog DAC/DMA path with `WfBuf` refilled by a
-  PRNG each `GenTick`), and `Sweep` (square that walks the `DGTL` freq table; the FRQ knob = sweep rate).
+  PRNG each `GenTick`), and `Sweep` (square that walks the `DGTL` freq table; the FRQ knob = sweep rate), and `User` (`WAVEn.TXT`).
   No `Menu[]`/`Pop[]` array resize (the bios PRM layout only persists the mutable `.Val`/`.Src`, and
   `Menu[OUT].Max` is a const layout field = `WUSER`, the ninth entry: `WAVEn.TXT`). `GenInit()` leaves OUT off after `LoadParam()`.
   `GEN_DGTL()` (Menu.h) marks the square-family outputs that may use the full FRQ table up to 8 MHz.
@@ -264,6 +262,8 @@ and every reply is matched to its command (verb+args+seq) — a 2-ch GUI frame i
   Backups live in the git-ignored `recovery/device-backup/`. Never publish them or the number.
 - DFU never touches the bootloader at `0x08000000`, so a bad app flash is recoverable: re-flash any APP
   `.hex`, or do the full stock restore — `recovery/factory_ds213/FLASH_PROCEDURE.md`.
+- `.RDY` on the DFU disk is not proof of an install: the bootloader can ignore a file and still say so. Its rules are in
+  `docs/FINDINGS.md` (Recovery / DFU notes) and bind `tools/web_installer/core.js`. After a change there, read the chip back.
 - **FPGA bitstream** (flash `0x08070000`) can only be reliably written over **SWD**, not DFU
   (`docs/FINDINGS.md`). **SWD shares the USB D+/D- lines** — enter SWD-alive mode by holding the **2
   centre buttons at power-on**, and **remove all J-Link leads before using USB** (stray leads →

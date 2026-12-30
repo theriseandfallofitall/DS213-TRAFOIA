@@ -194,7 +194,8 @@ view whether you read the LCD or the GUI:
   It reads the line in windows of 4096 samples (about 27 ms at 9600 baud), so a source that never pauses loses
   characters between windows. Two lines at the bottom say what a tap and a hold of each key do, and an idle line says how to
   try the next input.
-- **Saved text:** the first line names the protocol, input and baud rate. In the text view other bytes are written as `<0A>`, in
+- **Saved text:** for UART the first line names the protocol, input and baud rate; for SPI and I²C the protocol
+  and the marks. In the text view other bytes are written as `<0A>`, in
   the hex view as pairs, 16 to a line. A mark follows special bytes: `A` address, `N` not acknowledged, `M` MISO, `?` bad stop bit.
   USB reconnects when you leave the decoder, so that the PC sees the file.
 - **Over USB:** the same engine driven headlessly — `ds213ctl.py decode`, `scope_decode` (MCP), and a
@@ -282,8 +283,9 @@ reported as outcomes rather than successful scaling.
 Open `http://127.0.0.1:8213` after starting `python3 DS213-TRAFOIA/host/gui.py`.
 The controls include:
 
-- Live traces, measurement cards and per-frame integrity, with **pause / run** and
-  a refresh **rate** selector. Pausing refresh does not pause acquisition.
+- Live traces, measurement cards and per-frame integrity, with **pause / run**
+  (holds and restarts acquisition) and a refresh **rate** selector. Pausing refresh
+  there does not pause acquisition.
 - Separate **Coupling / probe** selectors for A and B: HIDE/DC/AC and ×1/×10/×100.
   **V/div (input)** shows the effective scale: a physical 0.5 V/div range reads
   5 V/div at ×10 and 50 V/div at ×100. Match each selector to its physical probe.
@@ -424,8 +426,8 @@ cannot activate local tools, operate generator/probe action rows, toggle PC link
 or accept physical confirmations. An acknowledged navigation command can therefore
 leave a guarded row unchanged. Dedicated remote APIs provide the supported
 operations instead. Local-only operations include physical confirmation/navigation
-checks, the front-panel decoder modal and its keys/encoders, turning PC link back
-on, and entering DFU for flashing. Per-range Diff coefficient access is available
+checks and turning PC link back on. Opening the decoder screen, pressing its keys
+(`decode-screen`, `decode-key`) and entering DFU (`dfu`) are in the CLI, not in MCP. Per-range Diff coefficient access is available
 through CLI/MCP; the GUI exposes probe correction rather than arbitrary coefficient
 editing. Browser Fit view and host recording are GUI features, not instrument menus.
 
@@ -504,7 +506,7 @@ Amplitude and offset are clipped to 0.2-2.8 V. Nothing here is saved.
 ### Your own generator waveform
 
 Copy a text file named `WAVE0.TXT` … `WAVE9.TXT` to the root of the scope's USB disk and eject it. Then
-Settings → Generator → third row → Ch.
+open the Generator cards (Menu, Wave card, Ch), pick the File card and press Ch.
 
 ```
 # one cycle, any number of points up to 60000, any scale
@@ -514,7 +516,7 @@ Settings → Generator → third row → Ch.
 Numbers may be separated by spaces, commas, semicolons or new lines. The file's own minimum and maximum become
 the bottom and top of the output, and the points are joined with lines and resampled to 100 per cycle. Two optional
 words: `range -2 2` fixes which values mean bottom and top, and `step` holds each value instead of joining them.
-Up to 20 kHz, like the other analog waves; the top-bar name reads `NoFile` when the file is missing or unreadable.
+Up to 20 kHz from the scope's menus, like the other analog waves; the top-bar name reads `NoFile` when the file is missing or unreadable.
 `tools/usb_files/make_usb_files.py` writes one from a CSV column or a built-in shape (`heartbeat`, `ringing`, …).
 
 ### Your own start-up picture

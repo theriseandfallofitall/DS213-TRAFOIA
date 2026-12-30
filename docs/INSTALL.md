@@ -11,7 +11,7 @@ macOS live control has not been validated.
 | Screenshots (`screenshot`, `devshot`, `scope_screenshot`) | **Pillow** — `pip install pillow` |
 | Plotting recorded CSVs (`plot_csv.py`) | **matplotlib** — `pip install matplotlib` |
 | Building the firmware | **`arm-none-eabi-gcc`** (13.2.x verified) |
-| Flashing on Linux | **`dfuload`**: run `make` in `recovery/dfuload/` |
+| Flashing on Linux | **`dfuload`**: run `bash build.sh` in `recovery/dfuload/` (needs `g++`) |
 | Recovery only | a **J-Link / ST-Link** SWD probe |
 
 The DS213 shows up as a USB mass-storage disk (`0483:5720`, "MiniWare"/"8MB Disk"). The host tools talk
@@ -24,7 +24,7 @@ Node.js with npm, and uv. The compiler and GNU Make stay under your user profile
 
 ```powershell
 uv venv .venv --python 3.12
-uv pip install pywin32 pillow matplotlib 'mcp[cli]>=1.9,<2' intelhex
+uv pip install pillow matplotlib 'mcp[cli]>=1.9,<2'
 $tools = "$env:LOCALAPPDATA\DS213-tools"
 New-Item -ItemType Directory -Force $tools | Out-Null
 Push-Location $tools
@@ -103,8 +103,7 @@ python DS213-TRAFOIA/host/gui.py
 The live self-test changes the generator and acquisition settings. Disconnect external
 circuits and connect OUT to CH A (or to CH B, with `--wire B`) for its frequency and duty-cycle checks.
 The probe-zero control is separate: use it only with the selected input physically shorted;
-it sweeps ten ranges and can take up to 20 seconds. Its status units are signed DAC-correction
-ticks for offset and peak-to-peak ADC counts for noise. Run
+it sweeps ten ranges and can take up to 20 seconds. Run
 `python3 DS213-TRAFOIA/host/ds213ctl.py dtest` to check deterministic in-firmware
 UART/SPI/I²C vectors; `DTEST 7` means all three pass, and does not test an external
 wire or signal source.
@@ -149,7 +148,8 @@ Proven on a real scope on 2026-12-30 (Chrome on Windows): 15 of 15 installs arri
 chip; the other was the factory firmware, which started and showed 1.28. macOS and Linux have not been tried with the page.
 
 Entered with the Pause button, update mode lasts until power-off: the bootloader does not restart by itself, and a
-web page cannot restart it. A plain Windows file copy of a large `.hex` has been rejected (`.ERR`) before.
+web page cannot restart it. A plain file copy of a `.hex` is not reliable: it can be rejected (`.ERR`), or ignored
+and still renamed `.RDY`.
 The DFU disk is made fresh at every start and holds `._.Trashes`, `.Trashes` and `.fseventsd` of its own; the page knows it by
 those or by its name, and asks before it writes to a disk with neither.
 
@@ -165,7 +165,8 @@ chip** (`flash.bin` or `BACKUP.BIN`).
 sudo cp DS213-TRAFOIA/host/99-ds213.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
-This grants your user read/write on the scope's block device. Without it, run the host tools with `sudo`.
+This grants the `plugdev` group read/write on the scope's block device; your user must be in it. Without
+the rule, run the host tools with `sudo`.
 
 ## 2. Flash the firmware
 
@@ -217,8 +218,8 @@ so the client can acquire the USB disk lock.
 {
   "mcpServers": {
     "ds213": {
-      "command": "/ABSOLUTE/PATH/DS213_Oscilliscope/.venv/bin/python",
-      "args": ["/ABSOLUTE/PATH/DS213_Oscilliscope/DS213-TRAFOIA/host/mcp_factory.py"]
+      "command": "/ABSOLUTE/PATH/DS213-TRAFOIA/.venv/bin/python",
+      "args": ["/ABSOLUTE/PATH/DS213-TRAFOIA/DS213-TRAFOIA/host/mcp_factory.py"]
     }
   }
 }
@@ -241,13 +242,13 @@ noise for a range before changing it.
 
 **Can the GUI "live on the scope" and start on connect?** Not literally — modern OSes disable USB
 autorun for security, and the DS213 is a mass-storage device that can't launch PC code. **But on Linux
-you can auto-start the GUI on plug-in** with a udev rule + a systemd user service that match the scope's
-USB ID. Install it:
+you can keep the GUI always running** as a systemd user service; it connects when the scope is plugged in.
+Install it:
 
 ```bash
-DS213-TRAFOIA/host/install-autostart.sh        # installs the rule + user service
+DS213-TRAFOIA/host/install-autostart.sh        # installs and starts the user service
 ```
-Now plugging in the scope launches `gui.py` on `http://127.0.0.1:8213`; unplugging stops it. Remove with
+`gui.py` then stays up on `http://127.0.0.1:8213` (`PORT=9000` before the command changes the port). Remove with
 `DS213-TRAFOIA/host/install-autostart.sh --uninstall`. (You can also copy the host scripts onto the
 scope's 8 MB FAT disk so they travel with the device — but they still need Python on the PC to run.)
 

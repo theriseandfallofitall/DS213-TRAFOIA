@@ -42,7 +42,7 @@ star the upstream projects.
 ## What this repo adds on top
 
 The contributions original to this project are the host control channel and tooling
-(`DS213-TRAFOIA/Program/APP/Control.c`, `Decode.c`, and everything under `DS213-TRAFOIA/host/`): the
+(`Control.c`, `Decode.c` and the other added files listed in `LICENSE`, and everything under `DS213-TRAFOIA/host/` and `tools/`): the
 reserved-sector USB control protocol, the browser GUI, the CLI/`Scope` class, the MCP server, the
 auto-set / decode / calibration / screenshot features, and the docs. These are MIT-licensed — see
 [`../LICENSE`](../LICENSE).

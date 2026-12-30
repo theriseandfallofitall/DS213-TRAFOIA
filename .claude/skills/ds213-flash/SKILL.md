@@ -55,7 +55,10 @@ The generator checks need a wire from OUT to CH A or CH B. Without it exactly th
 - Write cut short, or no scope: use the Pause button and flash again. The bootloader is untouched.
 - Windows shows the scope with an error: unplug and replug it.
 - Back to an earlier state: `flash_usb.py --restore <backup folder>`.
-- Factory firmware: `recovery/factory_ds213/FLASH_PROCEDURE.md`.
+- Never copy a `.hex` to the DFU disk as a file, and never take `.RDY` as proof: the scope can ignore the data. Read the chip back.
+- Factory firmware 1.28: the web installer (`docs/INSTALL.md`, Web installer), or `recovery/dfu_write_windows.py E:
+  factory-images/DS213AppV1.28/DS213AppV1.28.hex` in DFU mode (check the drive letter). With a damaged FPGA image:
+  `recovery/factory_ds213/FLASH_PROCEDURE.md`.
 - **Never do a full chip erase over SWD without a backup.** It removes the bootloader and this scope's licence number.
 
 Backups hold vendor code and that licence number. They stay in the git-ignored `recovery/device-backup/`: never publish them.

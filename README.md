@@ -74,7 +74,7 @@ python3 DS213-TRAFOIA/host/ds213ctl.py measure A # command line
 ```
 
 **AI assistants:** `DS213-TRAFOIA/host/mcp_factory.py` offers 47 tools over MCP to set up, capture, measure and decode.
-See [the MCP setup](docs/INSTALL.md#use-it-from-an-llm-mcp).
+See [the MCP setup](docs/INSTALL.md#4-use-it-from-an-llm-mcp).
 
 Good to know:
 
@@ -115,7 +115,7 @@ More: [the browser scope guide](docs/FEATURES.md#4-browser-gui-guipy-stdlib-only
 - `recovery/` — un-brick tooling (DFU writer + SWD factory restore).
 - `release/` — ready-to-use artifacts: `DS213_scope.hex`, `BOOT.BMP`, `LOGO.BMP`, `SHA256SUMS.txt`, `run-gui.sh`, `mcp.json`.
 - `docs/` — DESIGN, FINDINGS, INSTALL, FEATURES, CREDITS, user manual PDF and screenshots.
-- `tools/` — support scripts such as `tools/checks/dev_checks.py`, tools/screenshots (screenshot helpers)
+- `tools/` — support scripts such as `tools/checks/dev_checks.py`, tools/screenshots (screenshot helpers),
   `tools/usb_files/` (make a start-up picture or generator waveform) and `tools/web_installer/`
   (the browser installer, see [docs/INSTALL.md](docs/INSTALL.md#web-installer)).
 
@@ -181,8 +181,8 @@ https://forum.minidso.com/forum.php?mod=viewthread&tid=3357). That OEM code, the
 FPGA bitstream remain under Miniware's original terms; this repo does **not** relicense them as MIT
 or claim that the entire firmware is open-source.
 
-The contributions original to this project — `Control.c`, `Decode.c` and everything under
-`DS213-TRAFOIA/host/`, plus the docs in this repo — are released under the **MIT license**
+The contributions original to this project — the added firmware files such as `Control.c` and `Decode.c`,
+everything under `DS213-TRAFOIA/host/` and `tools/`, plus the docs in this repo — are released under the **MIT license**
 ([`LICENSE`](LICENSE)), with copyright (c) 2026 `theriseandfallofitall` and other
 DS213 two-fold-scope contributors.
 
