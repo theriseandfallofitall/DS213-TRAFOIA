@@ -133,6 +133,8 @@ class Page(unittest.TestCase):
 
     def test_factory_firmware_goes_the_same_way(self):
         page = self.open("")
+        expect(page.locator("#install")).to_have_text("Install revision 8")
+        page.evaluate("DS213App.state.paused = false; DS213App.refresh()")
         expect(page.locator("#factory")).to_be_enabled()
         page.evaluate("() => { window.disk = DS213Fake.updateDisk(); DS213App.pickers.dfu = async () => window.disk; }")
         page.click("#back summary")
@@ -141,6 +143,17 @@ class Page(unittest.TestCase):
         expect(page.locator("#status")).to_have_text("")
         data = page.evaluate("Array.from(Array.from(window.disk.items.values())[0].bytes)")
         self.assertEqual(bytes(data), build_site.FACTORY.read_bytes())
+        self.healthy()
+
+    def test_installing_is_switched_off(self):
+        page = self.open("")
+        expect(page.locator("#install")).to_have_text("Install revision 8")
+        expect(page.locator("#paused")).to_be_visible()
+        expect(page.locator("#install")).to_be_disabled()
+        expect(page.locator("#factory")).to_be_disabled()
+        page = self.open()
+        expect(page.locator("#paused")).to_be_hidden()
+        expect(page.locator("#install")).to_be_enabled()
         self.healthy()
 
     def test_every_feature_has_its_picture(self):

@@ -6,7 +6,7 @@
   const demo = new URLSearchParams(location.search).has("demo");
   const able = demo || ("showDirectoryPicker" in window && window.isSecureContext && !!(window.crypto && crypto.subtle));
   const bench = demo ? Fake.bench() : null;
-  const state = { firmware: null, factory: null, asked: null, scope: null, copy: null, busy: false };
+  const state = { paused: !demo, firmware: null, factory: null, asked: null, scope: null, copy: null, busy: false };
 
   /* the demo and the tests swap these for in-memory folders */
   const pickers = demo
@@ -16,7 +16,7 @@
       dest: () => window.showDirectoryPicker({ id: "ds213-backup", mode: "readwrite" }),
       dfu: () => window.showDirectoryPicker({ id: "ds213-update", mode: "readwrite" }),
     };
-  window.DS213App = { pickers, state };
+  window.DS213App = { pickers, state, refresh };
 
   function say(id, text, kind) {
     const box = $(id);
@@ -29,8 +29,10 @@
     box.className = kind || "";
   }
   function refresh() {
-    $("install").disabled = $("verify").disabled = !able || state.busy || !state.firmware;
-    $("factory").disabled = !able || state.busy || !state.factory;
+    $("paused").hidden = !state.paused;
+    $("verify").disabled = !able || state.busy || !state.firmware;
+    $("install").disabled = state.paused || $("verify").disabled;
+    $("factory").disabled = state.paused || !able || state.busy || !state.factory;
     $("copy").disabled = !able || state.busy;
     $("download").disabled = !state.firmware;
     $("own-file").disabled = state.busy;
