@@ -525,7 +525,8 @@ Put `LOGO.BMP` in the root of the disk: uncompressed, up to 400×240, 1, 4, 8, 2
 skips it). `make_usb_files.py logo picture.png` converts and shrinks any image.
 
 Before `LOGO.BMP`, and in update mode, the bootloader shows its own smaller picture. To replace it (256×64,
-16 colours), run `ds213ctl.py boot-logo release/BOOT.BMP` (Linux: add `--drive <mount folder>`).
+16 colours), run `ds213ctl.py boot-logo release/BOOT.BMP` (on Linux with the disk
+mounted; the command unmounts it).
 `boot-logo <backup>/flash.bin` puts the original back. It is written to flash pages of its own: if the power fails
 meanwhile, only that picture is spoilt, the scope still starts, and you can run it again.
 If a scope keeps anything else in those pages, it refuses and changes nothing.

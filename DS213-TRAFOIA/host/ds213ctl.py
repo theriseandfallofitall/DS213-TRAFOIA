@@ -13,7 +13,7 @@ Importable:  from ds213ctl import Scope;  s=Scope();  s.set("TIM",6);  s.get("TI
 CLI:         ds213ctl.py set TIM 6 | get TIM | ping | --list
 (Linux needs rw access to the block device; Windows uses an exclusive locked volume.)
 """
-import argparse, glob, mmap, os, sys, time
+import argparse, glob, mmap, os, re, shutil, subprocess, sys, time
 try:
     import fcntl
 except ImportError:  # native Windows has no fcntl; raw I/O lives in windows_disk
@@ -122,6 +122,46 @@ def boot_picture(data):
     if len(data) != 8310 or data[:2] != b"BM" or data[18:26] != bytes((0, 1, 0, 0, 64, 0, 0, 0)):
         raise SystemExit("boot-logo: " + BOOT_LOGO[3])
     return data
+
+
+def scope_mounts(dev, mounts="/proc/mounts"):
+    """Linux: the (device, folder) pairs where this disk or a partition of it is mounted."""
+    pairs = [line.split()[:2] for line in _read(mounts).splitlines() if len(line.split()) > 1]
+    return [(src, re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), folder))
+            for src, folder in pairs if re.fullmatch(re.escape(dev) + r"\d*", src)]
+
+
+def place_boot_picture(dev, drive, picture):
+    """Linux: write BOOT.BMP to the mounted scope disk and unmount it, as raw control needs. Returns the device."""
+    found = find_scope_disk()
+    found = found if isinstance(found, list) else [found] if found else []
+    if dev is None and len(found) > 1:
+        raise SystemExit(f"boot-logo: more than one scope {found}; choose one with --dev")
+    dev = dev or (found[0] if found else None)
+    if dev is None or dev not in found:
+        raise SystemExit("boot-logo: scope disk not found")
+    mounts = scope_mounts(dev)
+    if not mounts:
+        raise SystemExit(f"boot-logo: mount the scope's disk first: udisksctl mount -b {dev}")
+    if drive and os.path.realpath(drive) not in [os.path.realpath(folder) for _, folder in mounts]:
+        raise SystemExit(f"boot-logo: {drive} is not the scope's disk; it is mounted at {mounts[0][1]}")
+    try:
+        with open(os.path.join(drive or mounts[0][1], "BOOT.BMP"), "wb") as out:
+            out.write(picture)
+            out.flush()
+            os.fsync(out.fileno())
+    except OSError as e:
+        raise SystemExit(f"boot-logo: BOOT.BMP could not be written: {e}")
+    for src, folder in mounts:
+        command = ["udisksctl", "unmount", "-b", src] if shutil.which("udisksctl") else ["umount", folder]
+        try:
+            failed = subprocess.run(command, stdout=subprocess.DEVNULL).returncode
+        except OSError:
+            failed = True
+        if failed:
+            raise SystemExit(f"boot-logo: BOOT.BMP is on the disk, but {folder} could not be unmounted. "
+                             "Unmount it, then run boot-logo again without a file.")
+    return dev
 
 
 class UnsupportedCommand(ValueError):
@@ -1177,8 +1217,7 @@ class Scope:
 
     def reboot(self):
         """Warm-reboot the device (RST -> NVIC system reset). Reboots into the APP, not
-        DFU (the bootloader gates DFU on the physical Pause-at-power-on, so DFU can't be
-        entered from software). Fire-and-forget: the device resets before replying, so
+        DFU (that is `enter_dfu()`). Fire-and-forget: the device resets before replying, so
         there is no response -- re-`ping()` after ~3 s to confirm it's back."""
         self._settle("RST")
         self._write_cmd("RST")
@@ -1408,7 +1447,7 @@ def main():
     s = sub.add_parser("boot-logo", help="replace the picture the bootloader shows at power-on and in update mode")
     s.add_argument("file", nargs="?", help="a BOOT.BMP, or a 512 KB flash backup to put its picture back; "
                                            "without it: the BOOT.BMP already on the scope's disk")
-    s.add_argument("--drive", help="where the scope's USB disk is mounted (found by itself on Windows)")
+    s.add_argument("--drive", help="where the scope's USB disk is mounted (found by itself)")
     sub.add_parser("restore-settings", help="put the settings back from BACKUP.BIN on the scope, then restart it")
     s = sub.add_parser("theme", help="read or set the screen colours")
     s.add_argument("name", nargs="?", choices=THEMES)
@@ -1439,6 +1478,11 @@ def main():
             print(f"  {it}:", ", ".join(f"{i}:{n}" for i, n in enumerate(names)))
         return
 
+    if a.cmd == "boot-logo" and a.file:
+        with open(a.file, "rb") as f:
+            picture = boot_picture(f.read())
+        if os.name != "nt":                        # raw control refuses a mounted disk: write the file first
+            a.dev = place_boot_picture(a.dev, a.drive, picture)
     try:
         sc = Scope(a.dev)
     except (OSError, ValueError) as e:
@@ -1500,12 +1544,8 @@ def main():
             out.write(sc.read_flash(0x08000000, 0x80000))
         print(f"# wrote {a.file}")
     elif a.cmd == "boot-logo":
-        if a.file:
-            drive = a.drive or (sc.dev[-2:] + os.sep if sys.platform == "win32" else None)
-            if not drive:
-                raise SystemExit("boot-logo: give --drive, the folder where the scope's USB disk is mounted")
-            with open(a.file, "rb") as f:
-                picture = boot_picture(f.read())
+        if a.file and os.name == "nt":
+            drive = a.drive or sc.dev[-2:] + os.sep
             sc.close()                             # Windows allows no new file while we hold the disk
             with open(os.path.join(drive, "BOOT.BMP"), "wb") as out:
                 out.write(picture)
