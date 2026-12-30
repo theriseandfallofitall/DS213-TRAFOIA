@@ -199,6 +199,23 @@ class Guard(unittest.TestCase):
         self.assertEqual(s.gen, "NORMAL")
         self.assertFalse(any("now off" in line for line in log))
 
+    def test_a_failed_read_does_not_end_the_restore(self):
+        scope = bode.SimScope()
+        before, real, seen = dict(scope.items), scope.get, []
+
+        def get(item):
+            if scope.gen == "NORMAL" and item == "OUT" and not seen:       # the first read of the restore
+                seen.append(item)
+                raise TimeoutError("lost")
+            return real(item)
+        scope.get = get
+        log = []
+        bode.Sweep(scope, sleep=lambda _s: None).run(report=log.append)
+        self.assertEqual((seen, scope.gen), (["OUT"], "OFF"))
+        self.assertTrue(any("OUT: lost" in line for line in log), log)
+        self.assertEqual({k: v for k, v in scope.items.items() if k != "OUT"},
+                         {k: v for k, v in before.items() if k != "OUT"})
+
     def test_error_in_mid_sweep_restores(self):
         for failure in (OSError("gone"), KeyboardInterrupt()):
             class Fails(Recorder):

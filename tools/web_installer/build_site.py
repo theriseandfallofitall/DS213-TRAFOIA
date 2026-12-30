@@ -19,6 +19,9 @@ ROOT = HERE.parents[1]
 FACTORY = ROOT / "factory-images" / "DS213AppV1.28" / "DS213AppV1.28.hex"     # Miniware's own, unchanged
 FACTORY_SHA256 = "9db2215162f9dc39bc4b3fd22e1878e734275a51e34b2ae4a36ecce0e88166b7"
 SHOTS = re.findall(r'src="shots/([\w-]+)\.png"', (HERE / "index.html").read_text(encoding="utf-8"))
+sys.path.insert(0, str(ROOT / "tools" / "usb_files"))
+import make_ai_files  # noqa: E402
+
 PAGE = ("index.html", "style.css", "core.js", "fake.js", "app.js")
 
 
@@ -87,6 +90,9 @@ def main(argv=None):
         raise SystemExit(f"{FACTORY.name} is not the file it should be: not building")
     info2 = {"name": FACTORY.name, "sha256": FACTORY_SHA256, "base64": base64.b64encode(factory).decode("ascii")}
     (a.out / "factory.js").write_text(f"window.DS213_FACTORY = {json.dumps(info2)};\n", encoding="ascii", newline="\n")
+    ai = [{"name": name, "base64": base64.b64encode(data).decode("ascii")}
+          for name, data in make_ai_files.build().items()]
+    (a.out / "aifiles.js").write_text(f"window.DS213_AI = {json.dumps(ai)};\n", encoding="ascii", newline="\n")
     (a.out / "shots").mkdir(exist_ok=True)
     for name in SHOTS:
         shutil.copyfile(ROOT / "docs" / "screenshots" / f"{name}.png", a.out / "shots" / f"{name}.png")

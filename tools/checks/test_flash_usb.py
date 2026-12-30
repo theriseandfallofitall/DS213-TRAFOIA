@@ -5,11 +5,13 @@ import contextlib
 import ctypes
 import io
 import os
+import re
 import struct
 import sys
 import tempfile
 import types
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -185,6 +187,19 @@ class Flasher(unittest.TestCase):
         code, _ = self.run_tool(self.hex)
         self.assertIn("differ", code)
         self.assertEqual(self.d.log, [])
+
+    def test_install_leaves_the_ai_guide_on_the_disk(self):
+        drive = Path(self.d.drive)
+        code, out = self.run_tool(self.hex, "--no-backup", "--no-ai-files")
+        self.assertEqual((code, list(drive.glob("DS213*"))), (0, []), out)
+        code, out = self.run_tool(self.hex, "--no-backup")
+        self.assertEqual((code, sorted(p.name for p in drive.glob("DS213*"))), (0, ["DS213AI.MD", "DS213PC.ZIP"]), out)
+        guide = (drive / "DS213AI.MD").read_text(encoding="utf-8")
+        self.assertTrue(guide.startswith("---\nname: ds213-control"))
+        with zipfile.ZipFile(drive / "DS213PC.ZIP") as z:
+            names = z.namelist()
+        for path in re.findall(r"`(?:python )?((?:DS213-TRAFOIA|docs|tools)/[\w./-]+)", guide):
+            self.assertIn("DS213-PC/" + path, names)            # the guide names only what the zip holds
 
     def test_install_backs_up_first_and_checks_the_bootloader(self):
         code, text = self.run_tool(self.hex)

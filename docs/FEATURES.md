@@ -125,9 +125,16 @@ The scope keeps working on its own screen while a computer uses it over USB.
 </tr></table>
 
 <table><tr>
+<td width="25%" valign="top"><img src="screenshots/gui-generator.png" width="100%" alt="The generator panel"><br>Generator: every mode, and off</td>
+<td width="25%" valign="top"><img src="screenshots/gui-views.png" width="100%" alt="The analysis views panel"><br>Analysis views and their results</td>
+<td width="25%" valign="top"><img src="screenshots/gui-response.png" width="100%" alt="The frequency response panel, simulated"><br>Frequency response (simulated)</td>
+<td width="25%" valign="top"><img src="screenshots/gui-backup.png" width="100%" alt="The backup panel"><br>Backup and restore</td>
+</tr></table>
+
+<table><tr>
 <td width="50%" valign="top"><img src="screenshots/waveform_plot.png" width="100%" alt="Plot a recording"><br><a href="pc-tools.md#plot-a-recording-plot_csvpy">Plot a recording</a></td>
 <td width="50%" valign="top"><img src="screenshots/lcd.png" width="100%" alt="Command line: every setting, readings and true screenshots"><br><a href="pc-tools.md#command-line-and-the-control-channel">Command line</a>: every setting, readings and true screenshots</td>
 </tr></table>
 
-An AI assistant can use it too, through [47 MCP tools](pc-tools.md#using-the-scope-from-an-llm). Installing, updating and going back
+An AI assistant can use it too, with [a guide on the scope's own disk](pc-tools.md#the-ai-guide-on-the-scopes-disk) and [47 MCP tools](pc-tools.md#using-the-scope-from-an-llm). Installing, updating and going back
 to the factory firmware work [from a web page](https://theriseandfallofitall.github.io/DS213-TRAFOIA/).

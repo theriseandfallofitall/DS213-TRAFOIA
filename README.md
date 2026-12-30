@@ -20,24 +20,95 @@ a browser, a command line or an AI assistant.
 
 ## What you get
 
+**Four main screens, three colour themes.** Choose them under Menu, Browse, Device.
+
 <table>
 <tr>
-<td width="50%" valign="top"><img src="docs/screenshots/bench-meter.png" width="100%" alt="Four main screens"><br><b>Four main screens</b><br>Classic, Bench meter, Full sweep or Channel ledger, in three colour themes.</td>
-<td width="50%" valign="top"><img src="docs/screenshots/shelf.png" width="100%" alt="Quick settings over a live trace"><br><b>Quick settings over a live trace</b><br>Tap K2. Dial 2 picks a card, dial 1 changes it. Menus reopen where you left them.</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/screenshots/decoder.png" width="100%" alt="Live serial decoder"><br><b>Live serial decoder</b><br>Hold K3. UART, SPI and I²C as text or hex, with scroll-back, saved to the USB disk with one long press.</td>
-<td width="50%" valign="top"><img src="docs/screenshots/spectrum.png" width="100%" alt="Analysis on the scope"><br><b>Analysis on the scope</b><br>Spectrum, XY, meter, persistence, trend, limits, pulses and RC time.</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/screenshots/generator.png" width="100%" alt="Bigger signal generator"><br><b>Bigger signal generator</b><br>Square waves from 1 Hz to 8 MHz, bursts, sweeps, AM, FM, UART, infrared and your own waveform file.</td>
-<td width="50%" valign="top"><img src="docs/screenshots/trigger.png" width="100%" alt="Trigger level in one tap"><br><b>Trigger level in one tap</b><br>Tap K4 to set it, tap K4 again to go back. Hold K1 and the scope sets itself.</td>
+<td width="25%" valign="top"><img src="docs/screenshots/classic.png" width="100%" alt="Classic"><br>Classic</td>
+<td width="25%" valign="top"><img src="docs/screenshots/bench-meter.png" width="100%" alt="Bench meter"><br>Bench meter</td>
+<td width="25%" valign="top"><img src="docs/screenshots/full-sweep.png" width="100%" alt="Full sweep"><br>Full sweep</td>
+<td width="25%" valign="top"><img src="docs/screenshots/channel-ledger.png" width="100%" alt="Channel ledger"><br>Channel ledger</td>
 </tr>
 </table>
 
-These are real screens, read from the scope over USB. There is more: your own start-up picture, backup and restore on the scope,
-×1/×10/×100 probes, zero calibration without a licence, and settings that survive a restart.
-**[See every feature](docs/FEATURES.md)**.
+<table>
+<tr>
+<td width="33%" valign="top"><img src="docs/screenshots/theme-sunlight.png" width="100%" alt="Sunlight colours"><br>Sunlight colours</td>
+<td width="33%" valign="top"><img src="docs/screenshots/theme-blue-amber.png" width="100%" alt="Blue and amber colours"><br>Blue and amber colours</td>
+<td width="33%" valign="top"><img src="docs/screenshots/settings-large.png" width="100%" alt="Large text"><br>Large text</td>
+</tr>
+</table>
+
+**Quick settings, auto set and trigger.** Tap K2: dial 2 picks a card, dial 1 changes it. Hold K1 and the scope sets itself. Tap K4 for the trigger level, and again to go back.
+
+<table>
+<tr>
+<td width="33%" valign="top"><img src="docs/screenshots/shelf.png" width="100%" alt="Quick settings over a live trace"><br>Quick settings over a live trace</td>
+<td width="33%" valign="top"><img src="docs/screenshots/trigger.png" width="100%" alt="Trigger level in one tap"><br>Trigger level in one tap</td>
+<td width="33%" valign="top"><img src="docs/screenshots/page-tools.png" width="100%" alt="Auto set, calibration and files"><br>Auto set, calibration and files</td>
+</tr>
+<tr>
+<td width="33%" valign="top"><img src="docs/screenshots/shelf-probe.png" width="100%" alt="×1, ×10 and ×100 probes"><br>×1, ×10 and ×100 probes</td>
+<td width="33%" valign="top"><img src="docs/screenshots/page-probe.png" width="100%" alt="Probe zero"><br>Probe zero</td>
+<td width="33%" valign="top"><img src="docs/screenshots/page-backup.png" width="100%" alt="Backup on the scope"><br>Backup on the scope</td>
+</tr>
+</table>
+
+**Live serial decoder.** Hold K3. Text or hex, with scroll-back, saved to the USB disk with one long press.
+
+<table>
+<tr>
+<td width="25%" valign="top"><img src="docs/screenshots/decoder.png" width="100%" alt="UART"><br>UART</td>
+<td width="25%" valign="top"><img src="docs/screenshots/decoder-hex.png" width="100%" alt="The same in hex"><br>The same in hex</td>
+<td width="25%" valign="top"><img src="docs/screenshots/decoder-spi.png" width="100%" alt="SPI"><br>SPI</td>
+<td width="25%" valign="top"><img src="docs/screenshots/decoder-i2c.png" width="100%" alt="I²C"><br>I²C</td>
+</tr>
+</table>
+
+**Bigger signal generator.** Square waves from 1 Hz to 8 MHz and the modes below. The output is off at every start.
+
+<table>
+<tr>
+<td width="25%" valign="top"><img src="docs/screenshots/generator.png" width="100%" alt="Output, mode and frequency"><br>Output, mode and frequency</td>
+<td width="25%" valign="top"><img src="docs/screenshots/generator-burst.png" width="100%" alt="Bursts"><br>Bursts</td>
+<td width="25%" valign="top"><img src="docs/screenshots/generator-sweep.png" width="100%" alt="Sweeps"><br>Sweeps</td>
+<td width="25%" valign="top"><img src="docs/screenshots/generator-am.png" width="100%" alt="AM"><br>AM</td>
+</tr>
+<tr>
+<td width="25%" valign="top"><img src="docs/screenshots/generator-fm.png" width="100%" alt="FM"><br>FM</td>
+<td width="25%" valign="top"><img src="docs/screenshots/generator-uart.png" width="100%" alt="Serial text"><br>Serial text</td>
+<td width="25%" valign="top"><img src="docs/screenshots/generator-infrared.png" width="100%" alt="Infrared codes"><br>Infrared codes</td>
+<td width="25%" valign="top"><img src="docs/screenshots/generator-waveform.png" width="100%" alt="Your own waveform file"><br>Your own waveform file</td>
+</tr>
+</table>
+
+**Analysis on the scope.** Worked out by the scope itself, no computer needed.
+
+<table>
+<tr>
+<td width="33%" valign="top"><img src="docs/screenshots/spectrum.png" width="100%" alt="Spectrum"><br>Spectrum</td>
+<td width="33%" valign="top"><img src="docs/screenshots/view-xy.png" width="100%" alt="XY"><br>XY</td>
+<td width="33%" valign="top"><img src="docs/screenshots/view-meter.png" width="100%" alt="Meter"><br>Meter</td>
+</tr>
+<tr>
+<td width="33%" valign="top"><img src="docs/screenshots/view-persist.png" width="100%" alt="Persistence"><br>Persistence</td>
+<td width="33%" valign="top"><img src="docs/screenshots/view-trend.png" width="100%" alt="Trend"><br>Trend</td>
+<td width="33%" valign="top"><img src="docs/screenshots/view-limits.png" width="100%" alt="Pass or fail limits"><br>Pass or fail limits</td>
+</tr>
+<tr>
+<td width="33%" valign="top"><img src="docs/screenshots/view-pulses.png" width="100%" alt="Pulse and servo timing"><br>Pulse and servo timing</td>
+<td width="33%" valign="top"><img src="docs/screenshots/view-infrared.png" width="100%" alt="Infrared codes"><br>Infrared codes</td>
+<td width="33%" valign="top"><img src="docs/screenshots/view-rc.png" width="100%" alt="RC time and capacitance"><br>RC time and capacitance</td>
+</tr>
+</table>
+
+**Your own start-up picture.** This one is supplied.
+
+<img src="docs/screenshots/start-up.png" width="50%" alt="The supplied start-up picture">
+
+Most pictures are drawn on a PC by the firmware's own code with made-up signals; the others come from a real scope.
+Zero calibration needs no licence, and settings survive a restart.
+**[How each feature works](docs/FEATURES.md)**.
 
 ## Install
 
@@ -45,7 +116,7 @@ Back up first, then pick one way. The bootloader is never touched, so a bad flas
 
 | Way | How |
 |---|---|
-| **In the browser** (Chrome or Edge) | **[Open the installer](https://theriseandfallofitall.github.io/DS213-TRAFOIA/)** and press Install. It can also put Miniware's own firmware 1.28 back. |
+| **In the browser** (Chrome or Edge) | **[Open the installer](https://theriseandfallofitall.github.io/DS213-TRAFOIA/)** and follow the steps. It can also put Miniware's own firmware 1.28 back. |
 | **Windows** | `python DS213-TRAFOIA/host/flash_usb.py release/DS213_scope.hex` backs up, flashes and checks every byte. |
 | **Linux** | Hold Pause while switching on, then `recovery/dfuload/dfuload /dev/sdX cp release/DS213_scope.hex` with the right device. |
 
@@ -67,6 +138,15 @@ Dial 2 picks, dial 1 changes.
 ![The browser scope with made-up signals](docs/screenshots/public-gui.png)
 <sub>Made-up signals from `tools/screenshots/generate_public_gui_screenshot.py`, not a measurement.</sub>
 
+The same page also has:
+
+<table><tr>
+<td width="25%" valign="top"><img src="docs/screenshots/gui-generator.png" width="100%" alt="The generator panel"><br>Generator: every mode, and off</td>
+<td width="25%" valign="top"><img src="docs/screenshots/gui-views.png" width="100%" alt="The analysis views panel"><br>Analysis views and their results</td>
+<td width="25%" valign="top"><img src="docs/screenshots/gui-response.png" width="100%" alt="The frequency response panel, simulated"><br>Frequency response (simulated)</td>
+<td width="25%" valign="top"><img src="docs/screenshots/gui-backup.png" width="100%" alt="The backup panel"><br>Backup and restore</td>
+</tr></table>
+
 ```bash
 python3 DS213-TRAFOIA/host/gui.py                # browser scope on http://127.0.0.1:8213
 python3 DS213-TRAFOIA/host/gui.py --synthetic    # the same without a scope
@@ -75,6 +155,8 @@ python3 DS213-TRAFOIA/host/ds213ctl.py measure A # command line
 
 **AI assistants:** `DS213-TRAFOIA/host/mcp_factory.py` offers 47 tools over MCP to set up, capture, measure and decode.
 See [the MCP setup](docs/INSTALL.md#4-use-it-from-an-llm-mcp).
+The installers can put a guide for AI assistants and the PC tools on the scope's own disk (`DS213AI.MD`, `DS213PC.ZIP`), so any
+assistant can be told to read it there.
 
 Good to know:
 
@@ -119,7 +201,7 @@ More: [the browser scope guide](docs/pc-tools.md#browser-scope-guipy).
 - `release/` — ready-to-use artifacts: `DS213_scope.hex`, `BOOT.BMP`, `LOGO.BMP`, `SHA256SUMS.txt`, `run-gui.sh`, `mcp.json`.
 - `docs/` — DESIGN, FINDINGS, INSTALL, FEATURES, CREDITS, user manual PDF and screenshots.
 - `tools/` — support scripts such as `tools/checks/dev_checks.py`, tools/screenshots (screenshot helpers),
-  `tools/usb_files/` (make a start-up picture or generator waveform) and `tools/web_installer/`
+  `tools/usb_files/` (make a start-up picture, a generator waveform or the AI guide) and `tools/web_installer/`
   (the browser installer, see [docs/INSTALL.md](docs/INSTALL.md#web-installer)).
 
 ## Build and test
@@ -147,7 +229,7 @@ Browser checks use an owned synthetic server and do not access hardware:
 ```bash
 python3 -m pip install pytest playwright
 python3 -m playwright install chromium
-python3 -m pytest DS213-TRAFOIA/host/test_gui.py DS213-TRAFOIA/host/test_browser.py -q
+python3 -m pytest DS213-TRAFOIA/host/test_gui.py DS213-TRAFOIA/host/test_browser*.py -q
 ```
 
 On Windows the browser tests use installed Microsoft Edge; elsewhere they use

@@ -21,7 +21,8 @@ pin map and image here assumes DS213 hardware.
     `SerialView.c` (UART slicer + history) and `UserFiles.c` (WAVE/LOGO parsers) are hardware-free and PC-tested.
   - `Program/APP/Analysis.c` — integer analysis engine (spectrum, persistence, XY, meter, maths, trend, RC, servo/NEC); hardware-free, PC-tested.
   - `Program/APP/Views.c` — the full-screen views that draw it (`docs/using-the-scope.md`, "Analysis views").
-  - `host/` — PC tools: `ds213ctl.py` (the `Scope` class + CLI), `gui.py` (browser scope),
+  - `host/` — PC tools: `ds213ctl.py` (the `Scope` class + CLI), `gui.py` (browser scope; its larger panels are
+    `gui_generator.py`, `gui_views.py`, `gui_response.py`, `gui_backup.py`, see `PANELS`),
     `mcp_factory.py` (LLM/MCP surface), `screenshot.py`, `bode.py` (gain against frequency, OUT into a circuit),
     `plot_csv.py` (plot a recorded
     waveform CSV; `--view screen` overlays frames into one LCD-comparable sweep),

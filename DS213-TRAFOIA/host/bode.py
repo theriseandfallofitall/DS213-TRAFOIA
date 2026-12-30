@@ -217,8 +217,10 @@ class Sweep:
         for ch in (0, 1):
             attempt(f"coarse range {CH[ch]}", self.set_range, ch, COARSEST)
         for item in ("OUT", "FRQ"):                       # a SET switches OUT on: only where it is needed
-            if saved["gen"] == "NORMAL" or self.scope.get(item) != saved[item]:
-                attempt(item, self.scope.set, item, saved[item])
+            def put_back(item=item):
+                if saved["gen"] == "NORMAL" or self.scope.get(item) != saved[item]:
+                    self.scope.set(item, saved[item])
+            attempt(item, put_back)
         if saved["gen"] != "NORMAL":                      # SET switches OUT on
             attempt("OUT off", self.scope.generator, "OFF")
             if saved["gen"] != "OFF":

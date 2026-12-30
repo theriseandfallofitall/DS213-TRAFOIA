@@ -28,8 +28,16 @@ from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import ds213ctl
+import gui_backup
+import gui_generator
+import gui_response
+import gui_views
 import screenshot
 from ds213ctl import ITEMS, VALUES, ITEM_META, MEAS_CH, NODATA, meas_value
+
+# Panels in their own files. Each has JS (a function named BUILD that returns its section),
+# ROUTES {path: fn(backend, request)} and Fake, the part of ds213ctl.Scope it needs for --synthetic.
+PANELS = (gui_generator, gui_views, gui_response, gui_backup)
 
 # Control items surfaced in the GUI panel (curated subset of ITEMS -- the live
 # scope knobs, not the cursor/cal internals like CAL/V_1/T_0/XNP/BTY).
@@ -84,7 +92,7 @@ def track_integrity(tracks):
 # Backends: a live one wrapping Scope, and a hardware-free synthetic one. Both
 # expose the same surface; the HTTP layer never touches the device directly.
 # --------------------------------------------------------------------------- #
-SCREEN_OPEN = "An analysis view or the decoder is open on the scope: close it there to see the trace"
+SCREEN_OPEN = "An analysis view or the decoder is open on the scope: close it to see the trace"
 
 
 class LiveBackend:
@@ -92,6 +100,8 @@ class LiveBackend:
     device disappearing: the DS213 re-enumerates on a power blip (/dev/sdb<->sdc,
     transient size 0), so every device call runs under _io(), which transparently
     reconnects and degrades to a clean 'disconnected' state instead of crashing."""
+
+    synthetic = False
 
     def __init__(self, dev=None):
         self._dev_arg = dev
@@ -158,7 +168,7 @@ class LiveBackend:
         with self._cache_lock:
             self._frame_cache = None
 
-    def _io(self, fn, default):
+    def _io(self, fn, default, wait=0.2):
         """Run fn(scope) under the lock, reconnecting first if needed. An OSError
         (device gone) drops the link and returns `default`; per-command TimeoutError/
         ValueError are left for fn to swallow item-by-item.
@@ -169,7 +179,7 @@ class LiveBackend:
         while holding this lock -- which stalls every GUI request and is why the GUI
         appeared unable to rediscover the scope. Waiting the window out lets the device
         finish re-enumerating, then the first reconnect opens the fresh node cleanly."""
-        if not self.lock.acquire(timeout=0.2):
+        if not self.lock.acquire(timeout=wait):
             self.conn = {"state": "busy", "dev": getattr(self.scope, "dev", None),
                          "msg": "scope I/O is still pending"}
             return self._failure(default, TimeoutError("scope I/O is busy; retry shortly"))
@@ -199,11 +209,12 @@ class LiveBackend:
             self.lock.release()
 
     def _action_io(self, fn, default):
-        """Serialize a mutating GUI action separately from background reads."""
+        """Serialize a mutating GUI action separately from background reads. It waits for a
+        read that is under way: a button press must not be lost to the page's own polling."""
         if not self.action_lock.acquire(blocking=False):
             return {"ok": False, "error": "another device action is already running"}
         try:
-            return self._io(fn, default)
+            return self._io(fn, default, wait=3.0)
         finally:
             self.action_lock.release()
 
@@ -233,7 +244,7 @@ class LiveBackend:
     @staticmethod
     def _failure(default, error):
         if isinstance(default, dict) and default.get("ok") is False:
-            return {**default, "msg": str(error)}
+            return {**default, "msg": str(error), **({"error": str(error)} if "error" in default else {})}
         if isinstance(default, dict) and "error" in default:
             return {**default, "error": str(error)}
         return default
@@ -451,11 +462,11 @@ class LiveBackend:
         return self._action_io(fn, {"ok": False, "error": "file tool unavailable"})
 
     def snapshot(self):
-        return self._io(lambda s: s.snapshot(), None)
+        return self._io(lambda s: s.snapshot(), None, wait=3.0)
 
     def device_screen(self):
         """TRUE LCD screenshot rows, or None if the SROW firmware isn't present."""
-        return self._io(lambda s: s.device_screen(), None)
+        return self._io(lambda s: s.device_screen(), None, wait=3.0)
 
     def autoscale(self, ch, coupling=None):
         """Use the calibrated device sweep without changing probe or coupling."""
@@ -561,12 +572,20 @@ class LiveBackend:
                         {"ok": False, "msg": "device not connected"})
 
 
+class FakeScope(*(panel.Fake for panel in PANELS)):
+    """What the panels ask of a Scope, without one."""
+
+
 class SyntheticBackend:
     """No device: a slowly drifting sine (CH A) + square (CH B) so the UI and
     canvas can be built/demoed with nothing plugged in. Mirrors the live surface."""
 
+    synthetic = True
+
     def __init__(self):
         self.lock = threading.Lock()
+        self.action_lock = threading.Lock()
+        self.scope = FakeScope()
         self.menu = {it: (ITEM_META[it][0]) for it in CONTROL_ITEMS}
         self.menu.update({"RNA": 8, "RNB": 8, "TIM": 14, "OUT": 3, "FRQ": 10,
                           "RUN": 1, "CPA": 2, "CPB": 2, "V_T": 100})
@@ -590,6 +609,20 @@ class SyntheticBackend:
         items = items or CONTROL_ITEMS
         return {**{it: self.menu.get(it) for it in items}, **{"YN_"+ch:v for ch,v in self.ypos.items()},
                 "trigger_source": self.trigger_source, "conn": dict(self.conn), "released": getattr(self,"paused",False)}
+
+    def _io(self, fn, default, wait=0.2):
+        try:
+            return fn(self.scope)
+        except (OSError, ValueError) as e:
+            return LiveBackend._failure(default, e)
+
+    def _action_io(self, fn, default):
+        if not self.action_lock.acquire(blocking=False):
+            return {"ok": False, "error": "another device action is already running"}
+        try:
+            return self._io(fn, default)
+        finally:
+            self.action_lock.release()
 
     def read_traces(self):
         return self.read_frame()["tracks"]
@@ -1096,6 +1129,12 @@ def make_handler(backend):
                                       req.get("seconds", 10))
             if path == "/api/record/stop":
                 return recorder.stop()
+            if path in ("/api/response/start", "/api/backup", "/api/backup/restore") \
+                    and recorder.status().get("recording"):
+                return {"ok": False, "error": "stop recording first"}
+            for panel in PANELS:
+                if path in panel.ROUTES:
+                    return panel.ROUTES[path](backend, req)
             raise KeyError(path)
 
     return Handler
@@ -1615,22 +1654,17 @@ function buildSide(){
   const acq=section('Acquire');
   ['TIM','TRG','SYN','RUN'].forEach(id=>acq.body.appendChild(menuRow(id)));
 
-  const gen=section('Generator');
-  ['OUT','FRQ'].forEach(id=>gen.body.appendChild(menuRow(id)));
-  gen.body.appendChild(numberRow('wave_number','WAVE file 0-9',0,0,9));
-  const load=document.createElement('button'); load.id='wave_load'; load.className='full'; load.textContent='Load WAVE file';
-  load.onclick=async()=>{const r=await actionPost('/api/user-wave',{number:+$('#wave_number').value}); setStatus(r.error||(r.file+': '+r.points+' points. Set OUT to USER to play it'),r.error?'err':'live');}; gen.body.appendChild(load);
-
-  const trk=section('Tracks');
+  const trk=section('Tracks','wide');
   ['C','D'].forEach(ch=>{YPOS[ch]=100;YSLD[ch]=sliderRow(ch+' Y pos',5,195,100,null,async value=>{const r=await actionPost('/api/position',{ch,value});if(r.error)setStatus(r.error,'err');await refreshMenu();},{id:'c_YN_'+ch,dflt:100});trk.body.appendChild(YSLD[ch].row);});
   ['T3S','T4S'].forEach(id=>trk.body.appendChild(menuRow(id)));
 
   const met=section('Meters','wide');
   ['VM1','VM2','TM1','TM2'].forEach(id=>met.body.appendChild(menuRow(id)));
 
-  [chA,chB,acq,buildTrigger(),gen,trk,met,advanced,buildDeviceTools(),buildProbeTools(),buildCursorTools(),buildFileTools(),buildRecorder()].forEach(s=>side.appendChild(s));
+  [chA,chB,acq,buildTrigger(),...PANEL_BUILDERS.map(build=>build()),trk,met,advanced,buildDeviceTools(),buildProbeTools(),buildCursorTools(),buildFileTools(),buildRecorder()].forEach(s=>side.appendChild(s));
 }
 
+/*PANELS*/
 // ---- waveform recorder (CSV) ----------------------------------------------
 let RECTIMER=null;
 function buildRecorder(){
@@ -1717,7 +1751,9 @@ async function refreshMenu(){
   if($('#battery'))$('#battery').textContent='Battery indicator: '+(m.BTY??'unavailable');
   updateRunStop();                  // keep the Run/Stop button in sync with device RUN
 }
+const PANEL_LOAD=[];              // panels add functions here: run on start and after a USB resume
 async function loadToolState(){
+  PANEL_LOAD.forEach(load=>load());
   try{
     const d=await getJSON('/api/device-settings');
     if(d.backlight!=null)$('#dev_backlight').value=d.backlight;
@@ -1907,6 +1943,8 @@ init();
 </script>
 </body></html>
 """
+PAGE = PAGE.replace("/*PANELS*/", "\n".join(panel.JS for panel in PANELS) +
+                    f"\nconst PANEL_BUILDERS=[{','.join(panel.BUILD for panel in PANELS)}];\n")
 
 
 def main():

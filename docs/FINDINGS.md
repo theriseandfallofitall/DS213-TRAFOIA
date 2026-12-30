@@ -164,6 +164,7 @@ Non-obvious facts learned adding the front-panel AUTO SET:
   not only over-range (next item). **It is a hardware fault of this unit's CH A:** CH B reads the same signals correctly
   from 1 V/div to 50 mV/div (measured the same day), the range code is unchanged from `main`, and CH A's two finest ranges
   never calibrated (offset 0). These ranges use an input path of their own: S3, R51 and U1B are the parts to check.
+  Software cannot repair it: the signal is lost before the converter, and no setting reaches that path.
 - **Over-range collapses small, it does not rail.** When the input Vpp exceeds the screen full-scale
   (`8 × V/div`), the analog front-end saturates and its output **collapses toward mid-scale** (small bumps
   near centre) instead of railing top/bottom — so VMAX−VMIN, and every Vpp built from it, reads a tiny
