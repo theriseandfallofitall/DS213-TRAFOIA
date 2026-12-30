@@ -7,7 +7,28 @@
 #include "Probe.h"
 #include "UserDisk.h"
 #include "Views.h"
+#ifndef HOST_SHOTS
 #include "gen_stub.h"
+#else                               /* feature_shots.py: GenX.c runs in the library of gen_host.c */
+#include "GenX.h"
+#ifdef _WIN32
+__declspec(dllexport)
+#endif
+void *GenLink[12];
+#define LINK(n, type, args) ((type (*) args)GenLink[n])
+u8   GenXMode(void) { return LINK(0, u8, (void))(); }
+u8   GenXIsOff(void) { return LINK(1, u8, (void))(); }
+void GenXOff(void) { LINK(2, void, (void))(); }
+void GenXOn(void) { LINK(3, void, (void))(); }
+u8   GenXStart(u8 m) { return LINK(4, u8, (u8))(m); }
+u8   GenXFire(void) { return LINK(5, u8, (void))(); }
+void GenXStep(u8 m, u8 p, s32 n) { LINK(6, void, (u8, u8, s32))(m, p, n); }
+u8   GenXUses(u8 m, u8 n) { return LINK(7, u8, (u8, u8))(m, n); }
+const char *GenXModeName(u8 m) { return LINK(8, const char *, (u8))(m); }
+const char *GenXParName(u8 p) { return LINK(9, const char *, (u8))(p); }
+void GenXParText(u8 p, char *out, u16 room) { LINK(10, void, (u8, char *, u16))(p, out, room); }
+const char *GenXError(u8 e) { return LINK(11, const char *, (u8))(e); }
+#endif
 
 #ifdef _WIN32
 #define API __declspec(dllexport)
@@ -65,7 +86,9 @@ void PollDisplayReads(void) {}
 API u8  Record[2][4][4096];
 API u32 Live, Clock, Step, Triggers, Starts, Beeps, ChipTim, ChipTrg, ChipSrc, ChipPre;
 static u32 started, rptr;
+#ifndef HOST_SHOTS
 u8 gLogic[4096] __attribute__((aligned(4))); u16 gLogicN;
+#endif
 u32 SysMillis(void) { return Clock; }
 void Beep_mS(u16 ms) { (void)ms; Beeps++; }
 void SmplStart(void)
@@ -119,7 +142,21 @@ enum { J_AUTO, J_ZERO, J_CAL, J_DECODE, J_SAVE, J_PROBE, J_WAVE };
 int ControlAutoRun(void) { Jobs[J_AUTO]++; return 0; }
 void ControlZeroRun(void) { Jobs[J_ZERO]++; }
 u8 Correction(void) { Jobs[J_CAL]++; return 0; }
+#ifndef HOST_SHOTS
 void DecodeModeProto(u8 p) { Jobs[J_DECODE] += 1+p; clear(0); DisplayWaveForm(); }
+#else                               /* the real decode screen: a key on its first pass, a picture and exit on the last */
+API u16 Shot[240][400];
+static u32 passes, lastPass, firstKey;
+void GenTick(void) {}
+void UsbRelinkSoon(void) {}
+void PollModalControl(void)
+{
+  Clock += Step;
+  if(++passes == 1 && firstKey) DecodeInject((int)firstKey);
+  if(passes == lastPass){ memcpy(Shot, Lcd, sizeof Shot); DecodeInject(9); }
+}
+API void HostDecode(int proto, u32 n, u32 key) { passes = 0; lastPass = n; firstKey = key; DecodeModeProto((u8)proto); }
+#endif
 static u8 save(u16 n) { Jobs[J_SAVE] += 1; (void)n; SettingsStatus("Saving SGNAL000.BUF  40%"); return OK; }
 u8 SaveTrack(u16 n) { return save(n); }
 u8 LoadTrack(u16 n) { return save(n); }
@@ -165,6 +202,7 @@ API void HostTrace(int phase)
     Track[x*4+3] = (x/25 & 1) ? 45 : 25;
   }
 }
+API void HostPoint(int x, int ch, int y) { Track[x*4+ch] = (u8)y; }
 /* one pass of the main loop, as in Main.c */
 API void HostLoop(u16 act)
 {

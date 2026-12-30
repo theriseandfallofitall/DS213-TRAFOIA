@@ -32,6 +32,7 @@ One row per support script in this repo.
 | `tools/checks/test_flash_usb.py` | Run `flash_usb.py`'s backup, install and restore against a fake scope. |
 | `tools/checks/test_web_installer.py` | The web installer: logic with node, demo flow in a headless browser; skips what is missing. |
 | `tools/checks/web_installer_test.js` | The node checks it runs: HEX validator, backup verifier, copy, disk checks, and the write against a pretend bootloader. |
+| `tools/screenshots/feature_shots.py` | Draw the feature pictures in `docs/screenshots/` with the firmware's own code: views, decoder, generator modes, themes, menus. Pictures from a real scope, which it leaves alone: `classic`, `bench-meter`, `full-sweep`, `channel-ledger`, `shelf`, `trigger`, `decoder`, `generator`, `spectrum`, `device`, `lcd`, `scope_reconstructed`, `waveform_plot`. |
 | `tools/screenshots/web_installer_shots.py` | Headless pictures of the installer demo: wide, narrow and phone width. |
 | `tools/web_installer/build_site.py` | Make the web folder from the page and `release/DS213_scope.hex`. |
 | `tools/web_installer/index.html`, `tools/web_installer/style.css`, `tools/web_installer/app.js` | The installer page. |

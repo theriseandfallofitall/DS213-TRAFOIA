@@ -82,7 +82,7 @@ Good to know:
 - Only one program can use the scope at a time. Release USB in the browser scope before starting another.
 - Zeroing a probe needs its input physically shorted, and takes up to 20 seconds.
 
-More: [the browser scope guide](docs/FEATURES.md#4-browser-gui-guipy-stdlib-only).
+More: [the browser scope guide](docs/pc-tools.md#browser-scope-guipy).
 
 ## Docs
 
@@ -91,7 +91,10 @@ More: [the browser scope guide](docs/FEATURES.md#4-browser-gui-guipy-stdlib-only
 | [docs/DESIGN.md](docs/DESIGN.md) | Project goals and why this is a "two-fold scope". |
 | [docs/FINDINGS.md](docs/FINDINGS.md) | Hardware notes, pinout, flash map and recovery status. |
 | [docs/INSTALL.md](docs/INSTALL.md) | Install, backup and restore, the web installer, flashing and MCP wiring. |
-| [docs/FEATURES.md](docs/FEATURES.md) | Feature and patch tour with screenshots. |
+| [docs/FEATURES.md](docs/FEATURES.md) | Every feature with a picture. |
+| [docs/using-the-scope.md](docs/using-the-scope.md) | Every key, menu, view and generator mode on the scope. |
+| [docs/pc-tools.md](docs/pc-tools.md) | Browser scope, command line, plots and AI assistants. |
+| [docs/developer-notes.md](docs/developer-notes.md) | Decoder test source, browser checks, faults fixed. |
 | [docs/manual-tests.md](docs/manual-tests.md) | Checks that need the scope in hand. |
 | [docs/CREDITS.md](docs/CREDITS.md) | Third-party projects, licences and attributions. |
 | [docs/code.md](docs/code.md) | Code map for `tools/`. |
