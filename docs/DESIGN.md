@@ -1,7 +1,7 @@
 # DESIGN.md — DS213 two-fold scope (target & rationale)
 
 > This file is the *target & rationale*. **All three goals below are built and hardware-verified.**
-> Canonical status: `docs/FINDINGS.md`; live gate checklist: `DS213-TRAFOIA/README.md`.
+> Canonical status: `docs/FINDINGS.md`.
 
 ## The goal (two-fold, one device)
 
@@ -78,8 +78,8 @@ hardware-verified.
 
 Goal 1 (standalone) also gained usability the OEM lacked: **front-panel long-presses** — hold Run =
 AUTO SET (find signal → autoscale → centre → trigger), hold Menu = ZERO ALL (tracks + cursors to
-default), hold Ch = UART/SPI/I2C protocol decode — plus an **extended signal generator** (8 waveforms
-incl. pulse/noise/sweep), zero-offset auto-calibration, auto-saved settings and a PC-link on/off toggle.
+default), hold Ch = UART/SPI/I2C protocol decode — plus an **extended signal generator** (pulse, noise,
+sweep and user-file waveforms on top of the OEM four), zero-offset auto-calibration, auto-saved settings and a PC-link on/off toggle.
 These run entirely on-device, no PC. Details: `DS213-TRAFOIA/README.md`, `docs/FINDINGS.md`
 ("Firmware internals").
 

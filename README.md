@@ -1,83 +1,88 @@
-# DS213-TRAFOIA Custom Firmware, MCP, Webui, Plotting and analysis for the DS213 oscilloscope
+<h1 align="center"><img src="docs/screenshots/banner.svg" width="100%" alt="DS213 TRAFOIA: new firmware for the Miniware DS213 oscilloscope"></h1>
 
-> Scope on its own screen **+** live USB/LLM control.
-> *DS213-TRAFOIA* is the project name (deliberately distinct from the stock firmware and other repos);
-> the **hardware it runs on is the Miniware DS213**.
+<p align="center">
+<a href="https://github.com/theriseandfallofitall/DS213-TRAFOIA/actions/workflows/ci.yml"><img src="https://github.com/theriseandfallofitall/DS213-TRAFOIA/actions/workflows/ci.yml/badge.svg" alt="Checks"></a>
+</p>
 
-A from-source build of the **Miniware DS213** pocket oscilloscope's firmware, with a host
-control channel bolted on. The result is a **two-fold instrument**:
+<p align="center">
+<a href="https://theriseandfallofitall.github.io/DS213-TRAFOIA/"><b>Install from the browser</b></a> ·
+<a href="docs/FEATURES.md">All features</a> ·
+<a href="#control-it-from-a-computer">Control from a computer</a> ·
+<a href="#docs">Docs</a> ·
+<a href="#credits--this-is-built-on-others-work">Credits</a>
+</p>
 
-1. a **standalone oscilloscope** on the device's own LCD — no PC needed, **and**
-2. **live control over USB at the same time** — read/set every setting, capture waveforms,
-   run measurements, auto-set, calibrate, decode UART/SPI/I2C, and grab a true screenshot,
-   all from a **browser GUI**, a **CLI**, or an **LLM (MCP)**.
+A pocket oscilloscope that works on its own **and** over USB at the same time: standalone on its own screen, or driven live from
+a browser, a command line or an AI assistant.
 
-> **DS213 only.** Every linker script, pin map and image here assumes DS213 hardware. Do not
-> flash this to a DS203 / LA104 / anything else.
+> **For the Miniware DS213 only.** Do not flash it to a DS203, LA104 or anything else. This is a hobby project, not made by
+> Miniware, and you use it at your own risk.
 
-![Synthetic browser GUI driving a DS213 session](docs/screenshots/public-gui.png)
-<sub>Synthetic demo from `tools/screenshots/generate_public_gui_screenshot.py` (no real acquisition data). Real GUI behaviour is described in the docs and exercised in tests, not inferred from this image.</sub>
+## What you get
 
----
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/bench-meter.png" width="100%" alt="Four main screens"><br><b>Four main screens</b><br>Classic, Bench meter, Full sweep or Channel ledger, in three colour themes.</td>
+<td width="50%" valign="top"><img src="docs/screenshots/shelf.png" width="100%" alt="Quick settings over a live trace"><br><b>Quick settings over a live trace</b><br>Tap K2. Dial 2 picks a card, dial 1 changes it. Menus reopen where you left them.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/decoder.png" width="100%" alt="Live serial decoder"><br><b>Live serial decoder</b><br>Hold K3. UART, SPI and I²C as text or hex, with scroll-back, saved to the USB disk with one long press.</td>
+<td width="50%" valign="top"><img src="docs/screenshots/spectrum.png" width="100%" alt="Analysis on the scope"><br><b>Analysis on the scope</b><br>Spectrum, XY, meter, persistence, trend, limits, pulses and RC time.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/generator.png" width="100%" alt="Bigger signal generator"><br><b>Bigger signal generator</b><br>Square waves from 1 Hz to 8 MHz, bursts, sweeps, AM, FM, UART, infrared and your own waveform file.</td>
+<td width="50%" valign="top"><img src="docs/screenshots/trigger.png" width="100%" alt="Trigger level in one tap"><br><b>Trigger level in one tap</b><br>Tap K4 to set it, tap K4 again to go back. Hold K1 and the scope sets itself.</td>
+</tr>
+</table>
 
-## Features & patches (all added on top of the OEM scope)
+These are real screens, read from the scope over USB. There is more: your own start-up picture, backup and restore on the scope,
+×1/×10/×100 probes, zero calibration without a licence, and settings that survive a restart.
+**[See every feature](docs/FEATURES.md)**.
 
-- **One-button AUTO SET** — auto V/div **+** timebase **+** vertical centre **+** trigger, on the
-  device (hold Run) or over USB. Robust against the over-range collapse; tracks 100 Hz → 2 MHz.
-- **Protocol decode** — on-device UART/SPI/I2C logic analyser, **and** headless/streaming decode over USB.
-- **Full remote control** — every menu item, generator, trigger, position, calibration, capture and
-  measurement over a reserved USB-disk sector (no extra USB descriptor, no driver).
-- **Browser GUI** — live traces, measurements, generator, recorder→CSV, drag-the-trigger, true LCD
-  screenshot, run/pause.
-- **MCP surface** — 21 tools so an LLM can see and drive the scope.
-- **Zero-offset auto-calibration** re-enabled, **settings auto-persist**, **10× probe**, **extended
-  signal generator** (8 waveforms incl. noise/sweep), anti-freeze fixes.
+## Install
 
-Full annotated feature tour **and the patch log** (with screenshots): **[docs/FEATURES.md](docs/FEATURES.md)**.
+Back up first, then pick one way. The bootloader is never touched, so a bad flash can be repeated.
 
-### A captured waveform, three ways
+| Way | How |
+|---|---|
+| **In the browser** (Chrome or Edge) | **[Open the installer](https://theriseandfallofitall.github.io/DS213-TRAFOIA/)** and press Install. Nothing to download. It can also put Miniware's own firmware back (not yet tried on a scope). |
+| **Windows** | `python DS213-TRAFOIA/host/flash_usb.py release/DS213_scope.hex` backs up, flashes and checks every byte. |
+| **Linux** | Hold Pause while switching on, then `recovery/dfuload/dfuload /dev/sdX cp release/DS213_scope.hex` with the right device. |
 
-| Live GUI | True LCD (over USB) | Recorded CSV, plotted |
+macOS has not been tried. Full steps: **[docs/INSTALL.md](docs/INSTALL.md)**.
+
+## The keys
+
+| Key | Tap | Hold |
 |---|---|---|
-| ![](docs/screenshots/gui.png) | ![](docs/screenshots/lcd.png) | ![](docs/screenshots/waveform_plot.png) |
+| **K1** Run | Run or hold | Auto set: scales, time base, centre and trigger |
+| **K2** Menu | Quick settings | Centre all traces and cursors |
+| **K3** Ch | Jump to the channel mode (AC, DC, probe) | Serial decoder |
+| **K4** Pause | Jump to the trigger level, and back | With a dial: ten times faster |
 
----
+Dial 2 picks, dial 1 changes.
 
-## Quick start — pick a path
+## Control it from a computer
 
-### 1. Flash the firmware (≈2 min)
-Grab `release/DS213_scope.hex` (or build it), then DFU-flash it.
-
-- **Linux (supported host transport)** — build the `recovery/dfuload` writer as documented in INSTALL, then use it with the correct device:
+![The browser scope with made-up signals](docs/screenshots/public-gui.png)
+<sub>Made-up signals from `tools/screenshots/generate_public_gui_screenshot.py`, not a measurement.</sub>
 
 ```bash
-# Enter DFU: power OFF, hold the Pause button, power ON  -> it mounts as a small "DFU Disk" (e.g. /dev/sdb)
-recovery/dfuload/dfuload /dev/sdb cp release/DS213_scope.hex
-# Power-cycle (no buttons) -> the scope boots with the new firmware.
+python3 DS213-TRAFOIA/host/gui.py                # browser scope on http://127.0.0.1:8213
+python3 DS213-TRAFOIA/host/gui.py --synthetic    # the same without a scope
+python3 DS213-TRAFOIA/host/ds213ctl.py measure A # command line
 ```
 
-- **Windows (DFU helper only)** — `recovery/dfu_write_windows.py` is provided; see
-  [INSTALL](docs/INSTALL.md) for its command line and caveats. It was not exercised during this preparation.
-  The current GUI/CLI transport imports POSIX `fcntl` and uses Linux block-device interfaces;
-  native Windows live control is **not supported by the current implementation**.
-- **macOS** — not validated; Linux device names, udev rules and block ioctls do not apply unchanged.
-  Do not assume the Linux flashing or live-control commands work on macOS.
+**AI assistants:** `DS213-TRAFOIA/host/mcp_factory.py` offers 47 tools over MCP to set up, capture, measure and decode.
+See [the MCP setup](docs/INSTALL.md#use-it-from-an-llm-mcp).
 
-Full steps incl. dependencies and the J-Link gotcha: **[docs/INSTALL.md](docs/INSTALL.md)**.
+Good to know:
 
-### 2. Run the browser GUI (no reflash needed to drive a flashed device)
-```bash
-python3 DS213-TRAFOIA/host/gui.py        # -> open http://127.0.0.1:8213
-```
-Stdlib-only (no pip installs). Plug in the scope, install the udev rule once (so no sudo), and go.
-No hardware? `python3 DS213-TRAFOIA/host/gui.py --synthetic`.
+- Set the probe ratio (×1/×10/×100) to match the real probe. It changes the numbers, not what the input can take.
+- Only one program can use the scope at a time. Release USB in the browser scope before starting another.
+- Zeroing a probe needs its input physically shorted, and takes up to 20 seconds.
 
-### 3. Control it from an LLM (MCP)
-`DS213-TRAFOIA/host/mcp_factory.py` exposes 21 `scope_*` tools (ping, get/set, measure, autoset,
-calibrate, capture, decode, screenshot…). Point any MCP client at it — see
-**[the MCP section in INSTALL](docs/INSTALL.md#use-it-from-an-llm-mcp)**.
-
----
+More: [the browser scope guide](docs/FEATURES.md#4-browser-gui-guipy-stdlib-only).
 
 ## Docs
 
@@ -85,46 +90,47 @@ calibrate, capture, decode, screenshot…). Point any MCP client at it — see
 |---|---|
 | [docs/DESIGN.md](docs/DESIGN.md) | Project goals and why this is a "two-fold scope". |
 | [docs/FINDINGS.md](docs/FINDINGS.md) | Hardware notes, pinout, flash map and recovery status. |
-| [docs/INSTALL.md](docs/INSTALL.md) | Install / flashing / MCP wiring for Linux, macOS and Windows DFU. |
+| [docs/INSTALL.md](docs/INSTALL.md) | Install, backup and restore, the web installer, flashing and MCP wiring. |
 | [docs/FEATURES.md](docs/FEATURES.md) | Feature and patch tour with screenshots. |
+| [docs/manual-tests.md](docs/manual-tests.md) | Checks that need the scope in hand. |
 | [docs/CREDITS.md](docs/CREDITS.md) | Third-party projects, licences and attributions. |
-| [docs/code.md](docs/code.md) | Code map for `tools/checks/` and `tools/screenshots/`. |
+| [docs/code.md](docs/code.md) | Code map for `tools/`. |
 | [docs/moves.md](docs/moves.md) | Log of any future path moves in this repo. |
+| [Feature ideas](docs/research/feature-ideas.md) | Researched generator and scope features not built yet, with effort. |
+| [Hardware limits](docs/research/hardware-limits.md) | What new functions may do to the output, inputs, pins and flash. Desk study, not measured. |
+| [CH C and D as outputs](docs/research/ch-c-d-outputs.md) | Whether CH C and D can be outputs, and the alternatives |
+| [Screen layout options](docs/research/display-options/README.md) | Five main-screen mock-ups. The first two ship as colour themes, the other three as main-screen layouts. |
+| [Menu options](docs/research/menu-options/README.md) | Four menu layout mock-ups. The quick shelf is built. |
+| [Start-up pictures](docs/research/boot-options/README.md) | Eight boot screen designs and how to use one as `LOGO.BMP`. |
+| [DS213 reliability review](docs/research/ds213-review-dfc23ad.md) | Original findings on the public release before the reliability changes. |
 
 ## Repo map
 
-- `.claude/` — local Claude skills for this workspace (e.g. `ds213-flash`).
+- `.claude/` — local Claude skills for this workspace (`ds213-control` to use the scope, `ds213-flash` to build and flash it).
+- `.github/` — CI (device-free checks and firmware build) and the hand-started GitHub Pages workflow for the web installer.
 - `.githooks/` — local Git hooks: `layout_check.py`, `staged_layout_check.py`, `pre-commit`.
+- `.gitattributes` keeps shell scripts LF-terminated and preserves firmware checksums across platforms.
 - `DS213-TRAFOIA/` — the product: self-contained firmware + host tools (see `DS213-TRAFOIA/README.md`).
 - `factory-images/` — stock factory images + FPGA bitstream (recovery payloads).
 - `recovery/` — un-brick tooling (DFU writer + SWD factory restore).
-- `release/` — ready-to-use artifacts: `DS213_scope.hex`, `SHA256SUMS.txt`, `run-gui.sh`, `mcp.json`.
+- `release/` — ready-to-use artifacts: `DS213_scope.hex`, `BOOT.BMP`, `LOGO.BMP`, `SHA256SUMS.txt`, `run-gui.sh`, `mcp.json`.
 - `docs/` — DESIGN, FINDINGS, INSTALL, FEATURES, CREDITS, user manual PDF and screenshots.
-- `tools/` — support scripts such as `tools/checks/dev_checks.py` and tools/screenshots (screenshot helpers).
+- `tools/` — support scripts such as `tools/checks/dev_checks.py`, tools/screenshots (screenshot helpers)
+  `tools/usb_files/` (make a start-up picture or generator waveform) and `tools/web_installer/`
+  (the browser installer, see [docs/INSTALL.md](docs/INSTALL.md#web-installer)).
 
----
-
-## Front panel (no PC)
-
-Three long-presses on the standalone scope:
-
-- **Hold Run** → **AUTO SET** (auto V/div + timebase + centre + trigger).
-- **Hold Menu** → **ZERO ALL** (traces + cursors back to centre).
-- **Hold Ch** → **PROTOCOL DECODE** (on-screen UART/SPI/I2C logic analyser).
-
-## Build it yourself
+## Build and test
 
 ```bash
 DS213-TRAFOIA/build.sh        # needs arm-none-eabi-gcc  ->  build/DS213_GCC.hex
 ```
-The firmware tree under `DS213-TRAFOIA/` is self-contained (own `Libraries/`, `Makefile`, linker
-script) and depends on nothing else in the repo.
 
-## Tests
+<details>
+<summary>Tests</summary>
 
 ```bash
-python3 DS213-TRAFOIA/host/test_wire.py    # device-free wire-format checks (27)
-python3 DS213-TRAFOIA/host/selftest.py     # ~75 live assertions on real hardware (exit 0/1)
+python3 DS213-TRAFOIA/host/test_wire.py    # device-free wire-format checks
+python3 DS213-TRAFOIA/host/selftest.py     # live assertions on real hardware (exit 0/1)
 ```
 
 For a quick local sanity check that does **not** touch hardware or DFU, run:
@@ -132,6 +138,19 @@ For a quick local sanity check that does **not** touch hardware or DFU, run:
 ```bash
 python3 tools/checks/dev_checks.py         # layout + device-free tests in one go (no flashing)
 ```
+
+Browser checks use an owned synthetic server and do not access hardware:
+
+```bash
+python3 -m pip install pytest playwright
+python3 -m playwright install chromium
+python3 -m pytest DS213-TRAFOIA/host/test_gui.py DS213-TRAFOIA/host/test_browser.py -q
+```
+
+On Windows the browser tests use installed Microsoft Edge; elsewhere they use
+Playwright Chromium. These checks exercise browser controls, not real acquisition.
+
+</details>
 
 ## Recovery
 

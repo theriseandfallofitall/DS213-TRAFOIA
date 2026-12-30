@@ -54,7 +54,13 @@
   //----------------------------------------------------------------------------
   
   extern u8   Track[], YnHide[];
-  extern uc16 Palette[], BmpColor[];
+  extern u16  PlotFloor;
+  #define BGR(r,g,b) ((u16)(((b)>>3)<<11 | ((g)>>2)<<5 | (r)>>3))   // project: panel order
+  #define THEME_N    3                                              // project: colour themes
+  extern u16  Palette[16];
+  extern u8   Theme;
+  void ThemeApply(u8 n);
+  extern uc16 BmpColor[];
   extern u32  PopBuf[];
   extern u8   PopHide;
   extern u16  Nx0, Ny0, Bx1, Bx2, By1, By2, FpsCnt;
@@ -64,6 +70,7 @@
   void PopSTR(u8 Hue, u8 Inv, u8 *s);
   void RowPosi(u16 x, u16 y);
   void AddStr(u8 ColorNo, u8 Mode, u8 *Str);
+  void PrintWideStr(u8 ColorNo, u8 Mode, u8 *Str, u8 width);
   void PrintStr(u8 ColorNo, u8 Mode, u8 *Str);
   void PrintClk(u16 x, u16 y, u8 Phase);
   void UpdateTag(void);

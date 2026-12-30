@@ -1,0 +1,68 @@
+# Device-free checks and the firmware build. It never flashes, deploys or publishes, and it
+# needs no secrets. Never add a self-hosted runner or a hardware test here: the repository is public.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    name: Checks (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pillow==12.3.0 playwright==1.62.0
+      # On Windows the page test drives the Edge that is already on the runner.
+      - if: runner.os == 'Linux'
+        run: python -m playwright install --with-deps chromium
+      # The tests skip themselves without a C compiler, node or a browser: fail here instead.
+      - name: Check the test tools
+        shell: bash
+        run: |
+          gcc --version
+          node --version
+          python - <<'PY'
+          import os
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as engine:
+              options = {"channel": "msedge"} if os.name == "nt" else {}
+              engine.chromium.launch(headless=True, **options).close()
+          PY
+      - run: python tools/checks/dev_checks.py
+
+  firmware:
+    name: Firmware build
+    # Fixed release: it decides the compiler version (arm-none-eabi-gcc 13.2).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the ARM toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi
+      - run: arm-none-eabi-gcc --version
+      - run: bash DS213-TRAFOIA/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: DS213_GCC-hex
+          path: DS213-TRAFOIA/build/DS213_GCC.hex
+          if-no-files-found: error
+          retention-days: 14

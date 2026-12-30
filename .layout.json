@@ -1,5 +1,5 @@
 {
-  "rootFiles": ["AGENTS.md", "CLAUDE.md", "LICENSE", "README.md", ".gitignore", ".layout.json", ".mcp.json"],
+  "rootFiles": ["AGENTS.md", "CLAUDE.md", "LICENSE", "README.md", ".gitignore", ".gitattributes", ".layout.json", ".mcp.json"],
   "ruleDocs": [
     "docs/DESIGN.md",
     "docs/FINDINGS.md",
@@ -10,11 +10,11 @@
   "docsSubdirs": ["screenshots", "docs", "research", "archive"],
   "docsSkip": [],
   "groupedDirs": {
-    "tools": ["checks", "screenshots"]
+    "tools": ["checks", "screenshots", "usb_files", "web_installer"]
   },
   "codeMap": {
     "file": "docs/code.md",
     "dirs": ["tools"]
   },
-  "untrackedOk": ["DS213-TRAFOIA/build/", "recovery/dfuload/dfuload", "recovery/factory_ds213/DS213_ECHO_v20.11.26.hex"]
+  "untrackedOk": ["DS213-TRAFOIA/build/", "recovery/device-backup/", "tools/web_installer/site/", "recovery/dfuload/dfuload", "recovery/factory_ds213/DS213_ECHO_v20.11.26.hex"]
 }

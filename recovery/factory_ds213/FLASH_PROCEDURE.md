@@ -1,5 +1,10 @@
 # DS213 factory firmware restore (DFU, no SWD)
 
+> **Before any SWD work:** never do a full chip erase, or write the bootloader, without a full backup
+> of your own chip's 512 KB flash. The licence number (the word at `0x080000FC`) lives in the
+> bootloader and belongs to that one scope. See [docs/INSTALL.md](../../docs/INSTALL.md#keep-the-licence-number).
+
+
 Restores a working stock-style scope. Firmware = **DS213_ECHO** (official Miniware v1.27 base
 + bug fixes + roll mode; the closest readily-available stock image — full official set). For
 pure Miniware stock instead, download from www.minidso.com and use the same procedure.

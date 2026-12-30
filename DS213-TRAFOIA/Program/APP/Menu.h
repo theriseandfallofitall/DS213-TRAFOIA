@@ -73,6 +73,7 @@
   #define PUL75      5
   #define NOISE      6
   #define SWEEP      7
+  #define WUSER      8            // project: waveform from WAVEn.TXT on the USB disk
   // outputs that drive the digital (square/timer) path -> may use the full FRQ
   // table (up to 8 MHz); the analog path (Sine/Tri/Saw/Noise) is clamped <=50KHz.
   #define GEN_DGTL(v) ((v) == DGTL || (v) == PUL25 || (v) == PUL75 || (v) == SWEEP)
@@ -81,10 +82,18 @@
   extern uc8    DGTL_PSC[], ANLG_PSC[], XNP_MAX[], V_RANGE[][8];
   extern uc16   DGTL_ARR[], ANLG_ARR[], BASE_PSC[], BASE_ARR[], BASE_KP1[];
   extern u16    Diff[][10], Gain[][10], Slope[2], Yn[], Vt[], Item, Kind, Line;
+  u16 ProbeFactor(u16 coupling);
+  extern uc8    V_RANGE_X100[][8];
   extern uc8    V_RANGE_X10[][8];              // project: x10 V/div labels (DC10/AC10)
   extern u8     PopUpdt;
+  extern u8     TextSize, ChannelHiddenMask, LastChanSource[4];
   extern u16    MeasT[4][6];
 
+  extern u8     SlowBackTim;                   // project: time/div to return to after SLOW
+  u16 ChannelModeStep(u16 item, u8 up);        // project: next mode of CPA, CPB, T3S or T4S, never "off"
+  u8 MenuCellHidden(u16 item);                 // project: cell belongs to a hidden channel
+  u8 MenuTopGlyphWidth(void);
+  u16 MenuTopX(u16 item);
   void UpdtMainMenu(void);
   void GenApply(void);                         // project: route OUT/FRQ -> gen hardware
   void GenTick(void);                          // project: noise refill + sweep stepping

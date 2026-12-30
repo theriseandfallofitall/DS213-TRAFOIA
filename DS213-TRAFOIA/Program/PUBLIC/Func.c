@@ -558,3 +558,12 @@ void Int32String(I32STR_RES *r, u32 n, u32 e)
 
 
 /********************************* END OF FILE ********************************/
+
+/* Three significant digits, with a safe 64-bit input and uV/mV/V/kV unit index. */
+void VoltageString(I32STR_RES *r, int64_t microvolts)
+{
+  if(microvolts >= 1000000000LL || microvolts <= -1000000000LL) {
+    Int32String_sign(r, (s32)(microvolts/1000));
+    r->decPos++;
+  } else Int32String_sign(r, (s32)microvolts);
+}

@@ -3,6 +3,9 @@
 *******************************************************************************/
 #include "Sys.h"
 #include "Menu.h"
+#include "UserDisk.h"
+#include "Layout.h"
+#include "GenX.h"
 
 uc8 MENU_ITEM[][11] = {"Save Param", "Save Dat  ", "Save Buf  ", "Save Bmp  ",
                        "Save Csv  ", "Load Dat  ", "Load Buf  ", "BackLight ", 
@@ -75,7 +78,7 @@ uc32 Y_SCALE[] =
 
 uc8  CURR_ST[][8] = {"HOLD", "!RUN!"};                        // Current Running State
 uc8  BTRY_ST[][8] = {"~``'", "~``}", "~`;}", "~;;}", "{;;}"}; // Battery Status
-uc8  COUPLER[][8] = {" -- ", " DC ", " AC ", "DC10", "AC10"}; 
+uc8  COUPLER[][8] = {" -- ", " DC ", " AC ", "DC10", "AC10", "D100", "A100"};
 uc8  V_RANGE[][8] = {"10mV","20mV","50mV","0.1V","0.2V",
                      "0.5V"," 1V "," 2V "," 5V ","10V ",};
 uc8  TRACK_3[][8] = {"! -- !", "CH(C)", "(A+B)", "(A-B)",
@@ -84,7 +87,7 @@ uc8  TRACK_4[][8] = {"! -- !", "CH(D)", "REC_A", "REC_B",
                      "REC_C", "REC_D"};                       // Track 4 source
 uc8  SYNCTYP[][8] = {"!AUTO!", "!NORM!", "SINGL", "!SLOW!"};  // Sync Mode
 uc8  OUT_TYP[][8] = {"Sin\"\"\"", "Tri###", "Saw$$$", "Sqr,,,",  // 0..3 (Sqr=DGTL)
-                     "Pul25 ", "Pul75 ", "Noise ", "Sweep "};    // project: 4..7 (6-wide: OEM 0..3 are 6 glyph-cells; equal width so a shorter label fully overwrites the prior one -- no stale char left behind the menu)
+                     "Pul25 ", "Pul75 ", "Noise ", "Sweep ", "User  "};    // project: 4..7 (6-wide: OEM 0..3 are 6 glyph-cells; equal width so a shorter label fully overwrites the prior one -- no stale char left behind the menu)
 uc8  TRIGTYP[][8] = {"! \\ !", "! ^ !", "!<Vt!", "!>Vt!", 
                      "!<TL!", "!>TL!",  "!<TH!", "!>TH!"};    // Trigger Type Str
 uc8  TXMETER[][8] = {"TwH :", "TwL :", "Cycl:", "Frqn:", 
@@ -101,7 +104,7 @@ uc8  V2P_STR[5]   = "!V2!";                                   // V2 Vernie Str
 uc8  T0P_STR[5]   = "!T0!";                                   // Presampling Depth
 uc8  T1P_STR[5]   = "!T1!";                                   // T1 Vernie Str
 uc8  T2P_STR[5]   = "!T2!";                                   // T2 Vernie Str
-uc8  V_UNIT[][5]  = {"uV", "mV", "V ", "--"};
+uc8  V_UNIT[][5]  = {"uV", "mV", "V ", "kV"};
 uc8  T_UNIT[][5]  = {"!nS!", "!uS!", "!mS!", " S ", "---"};
 uc8  F_UNIT[][5]  = {"!Hz!", "KHz",  "MHz", "---"};
 uc8  D_UNIT[][5]  = {" % ", " % "," % ","---"};
@@ -137,6 +140,10 @@ u16 Slope[2]   =  { 2157, 2157,}; // б��У��ϵ��
 uc8 V_RANGE_X10[][8] = {"0.1V","0.2V","0.5V"," 1V "," 2V ",
                         " 5V ","10V ","20V ","50V ","100V",};
 
+uc8 V_RANGE_X100[][8] = {" 1V "," 2V "," 5V ","10V ","20V ",
+                         "50V ","100V","200V","500V","1kV "};
+u16 ProbeFactor(u16 coupling) { return coupling >= 5 ? 100 : coupling >= 3 ? 10 : 1; }
+
 u16 Vt[4] = {160, 80, 51, 21};
 u16 Yn[4] = {150, 75, 50, 25};
 u16 Item  = VM1;                  // Limit 0 ~ VM1
@@ -163,10 +170,10 @@ uimenu Menu[] = {//......... Val, Src, Flag Ϊ���Ա��������
 //==============+====+====+====+====+=====+======+===================+
 //|     pStr    | x0 | y0 | >= | <= | Val |  Src |       Flag        |
 //==============+====+====+====+====+=====+======+===================+
-  {(u8*)COUPLER,  37, 228,   0,   4,    2, TRCK1, SLCT+LOOP+INVR+UPDT}, // [CPA]: Channel A Coupler
-  {(u8*)V_RANGE,  37, 215,   0,   9,    6, TRCK1, SLCT+          UPDT}, // [RNA]: Channel A Range
-  {(u8*)COUPLER,  73, 228,   0,   4,    2, TRCK2, SLCT+LOOP+INVR+UPDT}, // [CPB]: Channel B Coupler
-  {(u8*)V_RANGE,  73, 215,   0,   9,    6, TRCK2, SLCT+          UPDT}, // [RNB]: Channel B Range
+  {(u8*)COUPLER,  37, 228,   0,   6,    2, TRCK1, SLCT+LOOP+INVR+UPDT}, // [CPA]: Channel A Coupler
+  {(u8*)V_RANGE,  37, 216,   0,   9,    6, TRCK1, SLCT+          UPDT}, // [RNA]: Channel A Range
+  {(u8*)COUPLER,  73, 228,   0,   6,    2, TRCK2, SLCT+LOOP+INVR+UPDT}, // [CPB]: Channel B Coupler
+  {(u8*)V_RANGE,  73, 216,   0,   9,    6, TRCK2, SLCT+          UPDT}, // [RNB]: Channel B Range
 //--------------+----+----+----+----+-----+------+-------------------+
   {(u8*)TRACK_3, 109, 228,   0,   7,    1, TRCK3, SLCT+LOOP+INVR+UPDT}, // [T3S]: Track 3 Source
   {(u8*)TRACK_4, 153, 228,   0,   5,    1, TRCK4, SLCT+LOOP+INVR+UPDT}, // [T4S]: Track 4 source
@@ -175,9 +182,9 @@ uimenu Menu[] = {//......... Val, Src, Flag Ϊ���Ա��������
   {(u8*)TRIGTYP, 269, 228,   0,   7,    0, TRCK2, SLCT+LOOP+INVR+UPDT}, // [TRG]: CH A~D Trigger Type
 //--------------+----+----+----+----+-----+------+-------------------+
   {(u8*)SYNCTYP, 305, 228,   0,   3,    0, XATTR, SLCT+LOOP+INVR+UPDT}, // [SYN]: Sync Mode
-  {(u8*)T_BASE,  305, 215,   0,  21,   15, XATTR, SLCT+          UPDT}, // [TIM]: Time Base Range
-  {(u8*)OUT_TYP, 349, 228,   0,   7,    0, FOUTC, SLCT+LOOP+INVR+UPDT}, // [OUT]: Output Wave Type (project: +Pul25/75/Noise/Sweep)
-  {(u8*)FRQSTR,  349, 215,   0,  19,    9, FOUTC, SLCT+          UPDT}, // [FRQ]: Output Frequency
+  {(u8*)T_BASE,  305, 216,   0,  21,   15, XATTR, SLCT+          UPDT}, // [TIM]: Time Base Range
+  {(u8*)OUT_TYP, 349, 228,   0,   8,    0, FOUTC, SLCT+LOOP+INVR+UPDT}, // [OUT]: Output Wave Type (project: +Pul25/75/Noise/Sweep)
+  {(u8*)FRQSTR,  349, 216,   0,  19,    9, FOUTC, SLCT+          UPDT}, // [FRQ]: Output Frequency
 //--------------+----+----+----+----+-----+------+-------------------+
   {(u8*)Yn_POSN, 376, 156,   5, 195, VOID, TRCK2,           INVR+UPDT}, // [YNP]: CH A~D Y Position
   {(u8*)V1P_STR, 376, 140,   2, 198,  175, TXT1C,                UPDT}, // [V_1]: V1 Cursor
@@ -193,16 +200,81 @@ uimenu Menu[] = {//......... Val, Src, Flag Ϊ���Ա��������
   {(u8*)VXMETER,   0,   0,   0,   7,    0, TRCK1, SLCT+LOOP+INVR+UPDT}, // [VM1]: Measure V
 //--------------+----+----+----+----+-----+------+-------------------+
   {(u8*)CURR_ST,   1, 228,   0,   1,    1, N_2_W, SLCT+LOOP+INVR+UPDT}, // [RUN]: Running state
-  {(u8*)BTRY_ST,   1, 215,   0,   4,    4, N_2_W, SLCT+          UPDT}, // [BTY]: Battery status
+  {(u8*)BTRY_ST,   1, 216,   0,   4,    4, N_2_W, SLCT+          UPDT}, // [BTY]: Battery status
 //==============+====+====+====+====+=====+======+===================+
 };
 /*******************************************************************************
   ����������˵���ʾ
 *******************************************************************************/
+/* Hidden C/D sources release their header cells without changing saved menu data. */
+/* Off is left out: the cell would vanish under the dial with no way back. Hide a channel in Quick settings. */
+u16 ChannelModeStep(u16 item, u8 up)
+{
+  u16 v = Menu[item].Val, max = Menu[item].Max;
+  return up ? (v >= max ? 1 : v+1) : (v <= 1 ? max : v-1);
+}
+u8 MenuCellHidden(u16 item)
+{
+  switch(item){
+    case CPA: case RNA: return !Menu[CPA].Val;
+    case CPB: case RNB: return !Menu[CPB].Val;
+    case T3S: case T4S: return !Menu[item].Val;
+    case VM1: case VM2: return Menu[item].Val != B_V && YnHide[Menu[item].Src & 1];
+    case TM1: case TM2: return Menu[item].Val != D_T && YnHide[Menu[item].Src & 3];
+  }
+  return 0;
+}
+u8 MenuTopGlyphWidth(void)
+{
+  u8 hidden = (!Menu[T3S].Val) + (!Menu[T4S].Val);
+  return !Layout && TextSize && hidden ? (hidden == 2 ? 14 : 12) : 8;
+}
+u16 MenuTopX(u16 item)
+{
+  u8 hidden = (!Menu[T3S].Val) + (!Menu[T4S].Val);
+  u16 x = 37, wide = hidden ? (hidden == 2 ? 14 : 12) : 8;
+  if(item == RNA) item = CPA;
+  if(item == RNB) item = CPB;
+  if(item == TIM) item = SYN;
+  if(item == FRQ) item = OUT;
+  if(item == OUT) return 349;
+  if(item == SYN) return 349-(wide > 8 ? 5*wide+1 : 44);
+  const u8 cells[] = {CPA, CPB, T3S, T4S, XNP, V_T, TRG, SYN, OUT};
+  const u8 widths[] = {36, 36, 44, 44, 36, 36, 36, 44, 51};
+  for(u8 n = 0; n < 9; n++) {
+    u8 i = cells[n];
+    if(i == item) return x;
+    if(i < V_T && MenuCellHidden(i)) continue;
+    x += (wide > 8 && (i == CPA || i == CPB)) ? 4*wide+1 :
+         (wide > 8 && i == SYN) ? 5*wide+1 : widths[n];
+  }
+  return Menu[item].X0;
+}
 void UpdtMainMenu(void)
 { 
   I32STR_RES Num;
-  static u8 Last;
+  static u8 Last, layout = 255;
+  u8 currentLayout = (TextSize ? 4 : 0) | (!Menu[T3S].Val ? 1 : 0) | (!Menu[T4S].Val ? 2 : 0) |
+                     (!Menu[CPA].Val ? 8 : 0) | (!Menu[CPB].Val ? 16 : 0) | (Layout << 5);
+  static u8 genShown = 255;
+  if(genShown != GenXMode()){                          // project: OUT went on, off or to an extra mode
+    genShown = GenXMode();
+    Menu[OUT].Flg |= FLSH; Menu[FRQ].Flg |= FLSH;
+  }
+  LayoutBegin(layout, currentLayout);
+  if(layout != currentLayout) {
+    layout = currentLayout;
+    if(!Layout){
+      LCD_WrBlock(37, 216, 399, 239);
+      for(u32 px = 0; px < 363*24; px++) WrPxl(Palette[BLANK]);
+    }
+    for(u8 i = CPA; i <= FRQ; i++) Menu[i].Flg |= FLSH;
+    for(u8 i = TM2; i <= VM1; i++) Menu[i].Flg |= FLSH;
+    Litimg();
+  }
+  if(MenuCellHidden(Item)){                            // project: never leave the dials on a hidden cell
+    Menu[Item].Flg |= FLSH; Item = SYN; Menu[Item].Flg |= FLSH;
+  }
   u32 Ts = Menu[TIM].Val;                              // Curr T_base Scale
   u64 Fx = Power(10, TN[Ts]);
   u64 Tx = Power(10, TM[Ts]);
@@ -223,7 +295,21 @@ void UpdtMainMenu(void)
       }
       UpdateTag();                                     // �����źű�ǩ
       Menu[i].Flg &= ~(UPDT | FLSH);                   // ������±�־
-      RowPosi(Menu[i].X0, Menu[i].Y0);
+      if(i <= T4S && MenuCellHidden(i)) continue;
+      if(i >= TM2 && i <= VM1 && MenuCellHidden(i)){
+        if(MeterHidden(i, Flag & INVR)) continue;
+        if(i == Item){                                 // under the dial: keep the cell visible
+          RowPosi(Menu[i].X0, Menu[i].Y0);
+          PrintStr(Menu[i].Src, (Flag & INVR) ? INVR : CHAR, (u8*)" hidden     ");
+          continue;
+        }
+        LCD_WrBlock(Menu[i].X0, 0, Menu[i].X0+99, 11);  // no reading for a hidden channel
+        for(u32 px = 0; px < 100*12; px++) WrPxl(Palette[BLANK]);
+        continue;
+      }
+      /* The waveform border owns y=215. Header row two occupies 216..227,
+         leaving every baseline intact even when LARGE fills all twelve rows. */
+      RowPosi(LayoutX(i), LayoutY(i));
       u32 Indx = Menu[i].Val;
       u32 Cnum = Menu[i].Src;
       if(Cnum == N_2_W) Cnum = Indx ? NORMO : WARNG;   // �Զ�ת����ʾɫ
@@ -235,7 +321,7 @@ void UpdtMainMenu(void)
       u8* pStr = (u8*)Menu[i].STR;
       u32 Void = 0;
       if(i == VM1 || i == VM2){
-        s32 My  = Y_SCALE[Menu[ChAB ? RNB : RNA].Val];
+        int64_t My = Y_SCALE[Menu[ChAB ? RNB : RNA].Val];
         switch(Indx){
           case MAX: 
             My *= (ChAB ? MaxB : MaxA)-Yn[ChAB];
@@ -264,14 +350,15 @@ void UpdtMainMenu(void)
             My  = Vsum/8*1000;
           break;
         }
-        PrintStr(Cnum, Mode, pStr+Indx*Slct);          // ��ʾ�����ַ���
-        if(Indx != B_V && Menu[ChAB ? CPB : CPA].Val >= 3) My *= 10;  // x10 probe -> scale V
+        MeterLabel(i, Cnum, Mode, pStr+Indx*Slct);          // ��ʾ�����ַ���
+        if(Indx != B_V) My *= ProbeFactor(Menu[ChAB ? CPB : CPA].Val);  // x10 probe -> scale V
         if(Void == 0){
-          Int32String_sign(&Num, My);                  // ��������λ��Ч���ַ���
-          AddStr(Cnum, Mode, Num.str);                 // ��ʾ������ֵ
+          VoltageString(&Num, My);                  // ��������λ��Ч���ַ���
+          MeterStr(Cnum, Mode, Num.str);                 // ��ʾ������ֵ
           Ptr = V_UNIT[Num.decPos];                    // ѡ���ѹ��������
-          AddStr(Cnum, Mode, (u8*)Ptr);                // ��ʾ��������
-        } else AddStr(Cnum, Mode, " ----- "); 
+          MeterStr(Cnum, Mode, (u8*)Ptr);                // ��ʾ��������
+        } else MeterStr(Cnum, Mode, (u8*)" ----- "); 
+        MeterEnd();
       } else 
 //==============================================================================        
         if(i == TM1 || i == TM2){
@@ -305,19 +392,31 @@ void UpdtMainMenu(void)
             Ptr = T_UNIT[0];                           // ѡ����ʾʱ������
           break;
         }
-        PrintStr(Cnum, Mode, pStr+Indx*Slct);          // ��ʾ�����ַ���
+        MeterLabel(i, Cnum, Mode, pStr+Indx*Slct);          // ��ʾ�����ַ���
         if(Mx != 0){
           Int32String(&Num, Mx, 3);                    // ת�޷�����λ��Ч����  
           Ptr += Num.decPos*5;                         // ѡ��ʱ���������
-          AddStr(Cnum, Mode, Num.str);                 // ��ʾ������ֵ
-          AddStr(Cnum, Mode, (u8*)Ptr);                // ��ʾ��������
-        } else AddStr(Cnum, Mode, " ----- "); 
+          MeterStr(Cnum, Mode, Num.str);                 // ��ʾ������ֵ
+          MeterStr(Cnum, Mode, (u8*)Ptr);                // ��ʾ��������
+        } else MeterStr(Cnum, Mode, (u8*)" ----- "); 
+        MeterEnd();
       } 
 //==============================================================================        
       else {
-        if((i == RNA && Menu[CPA].Val >= 3) ||         // project: x10 probe -> x10 V/div label
+        if((i == RNA && Menu[CPA].Val >= 5) ||
+           (i == RNB && Menu[CPB].Val >= 5)) pStr = (u8*)V_RANGE_X100;
+        else if((i == RNA && Menu[CPA].Val >= 3) ||         // project: x10 probe -> x10 V/div label
            (i == RNB && Menu[CPB].Val >= 3)) pStr = (u8*)V_RANGE_X10;
-        PrintStr(Cnum, Mode, pStr+Indx*Slct);
+        if((i == OUT && GenXMode() != GXM_NORMAL) || (i == FRQ && GenXMode() > GXM_OFF)){
+          char cell[8];                                // project: what OUT really does
+          snprintf(cell, sizeof cell, "%-6s", i == FRQ ? "  --" : GenXModeName(GenXMode()));
+          PrintStr(Cnum, Mode, (u8*)cell);
+        } else if(MenuTopGlyphWidth() > 8 && (i == CPA || i == CPB || i == RNA || i == RNB || i == TIM || i == SYN))
+          PrintWideStr(Cnum, Mode, pStr+Indx*Slct, MenuTopGlyphWidth());
+        else if(LayoutPrefix(i)) {
+          PrintStr(Cnum, Mode, (u8*)((i == CPA || i == RNA) ? "A " : "B "));
+          AddStr(Cnum, Mode, pStr+Indx*Slct);
+        } else PrintStr(Cnum, Mode, (i == OUT && Indx == WUSER && UserWaveState) ? (u8*)"NoFile" : pStr+Indx*Slct);
       }     // ��ʾ�����ַ���
     }
   }

@@ -3,6 +3,8 @@
 *******************************************************************************/
 #include "Draw.h"
 #include "Sys.h"
+#include "Control.h"
+#include "Layout.h"
 
 void PopPixle(u8 Hue);
 void DrawTags(void);
@@ -117,8 +119,26 @@ uc16 FONT_8x11[]  =  {0x008,0x004,0x008,0x020,0x080,0x100,0x080,0x020, // " 正弦
                       0x2FA,0x2FA,0x2FA,0x2FA,0x2FA,0x202,0x3FE,0x000, // } 电池尾
                       0x0F8,0x088,0x38E,0x202,0x202,0x202,0x202,0x202}; // ~ 空电池头
 
-uc16 Palette[] = {CYAN, YEL, PRPL, GRN, CYAN_, YEL_, PRPL_, GRN_, // 主屏显示调色板
-                  BLK,  RED, WHT,  GRN, BLUE,  GRAY, ORNG,  DARK};
+/* project: colour themes. Same order as color_num: tracks A-D, their dim shades,
+   background, warning, cursor, text, ground, grid, attributes, dark. */
+static uc16 THEMES[THEME_N][16] = {
+  {CYAN, YEL, PRPL, GRN, CYAN_, YEL_, PRPL_, GRN_,
+   BLK,  RED, WHT,  GRN, BLUE,  GRAY, ORNG,  DARK},                       // Classic
+  {BGR(255,255,255), BGR(255,239,0), BGR(255,140,255), BGR(152,255,128),
+   BGR(152,255,128), BGR(255,239,0), BGR(255,140,255), BGR(152,255,128),
+   BLK, BGR(255,80,80), WHT, BGR(152,255,128), BLUE, BGR(144,144,144), BGR(221,221,221), DARK}, // Sunlight
+  {BGR(86,180,233), BGR(255,176,0), BGR(204,121,167), BGR(152,213,188),
+   BGR(212,203,173), BGR(200,140,0), BGR(160,95,130), BGR(110,160,140),
+   BLK, BGR(230,100,30), WHT, BGR(152,213,188), BLUE, BGR(82,96,112), BGR(189,173,201), DARK},  // Blue and amber
+};
+u16 Palette[16] = {CYAN, YEL, PRPL, GRN, CYAN_, YEL_, PRPL_, GRN_,
+                   BLK,  RED, WHT,  GRN, BLUE,  GRAY, ORNG,  DARK};
+u8  Theme;
+void ThemeApply(u8 n)
+{
+  Theme = n < THEME_N ? n : 0;
+  memcpy(Palette, THEMES[Theme], sizeof Palette);
+}
                  
 uc16 HueTab[4] = {GRAY, CYAN, YEL, WHT}; // Pop Window 色调编号（color(0~1)bit, 透明 0/1（2~3)bit
 
@@ -127,6 +147,7 @@ u32  PopBuf[1500];             // Pop Window 显示缓冲区
 u16  Nx0, Ny0;                 // Pop Window 内信息当前显示位置
 u16  Bx1, Bx2, By1, By2;       // Pop Window 在主屏显示区中起始位置
 u8   YnHide[4] = {0, 0, 0, 0}; // Track1~4迹显示/消隐标志
+u16  PlotFloor;                // project: lowest plot row drawn; the quick shelf covers those below
 u8   Track[(X_SIZE+1)*4];      // 轨迹缓存: i+0,i+1,i+2,i+3, 为 1～4 号轨迹数据
 
 /*******************************************************************************
@@ -228,6 +249,7 @@ void PopSTR(u8 Hue, u8 Inv, u8 *s)
     Nx0++, Ny0 -= 12;
     for(u32 i = 0; i < 8; i++){
       u32 b = (*s <= 0x21) ? 0 : FONT_8x11[((*s-0x22)*8)+i];
+      if(TextSize) b |= (b >> 1);                // large mode: heavier strokes in pop-up cells
       if((*s == 0x21) && (i == 4)) break;
       for(u32 j = 0; j < 12; ++j){
         PopPixle(((b << j) & 0x800) ? BackGrnd : ForeGrnd);
@@ -272,6 +294,14 @@ void RowPosi(u16 x, u16 y)
 /*******************************************************************************
  
 *******************************************************************************/
+// Enlarge an interior ink row while retaining source endpoints and baselines.
+u16 TallGlyph(u16 bits)
+{
+  u16 out = 0;
+  for (u32 row=0; row<12; row++) out |= ((bits >> (row > 5 ? row-1 : row)) & 1u) << row;
+  return out;
+}
+
 void PrintStr(u8 ColorNo, u8 Mode, u8 *Str)
 {
   u16 ForeGrnd = Palette[(Mode) ? BLANK : ColorNo];
@@ -280,6 +310,7 @@ void PrintStr(u8 ColorNo, u8 Mode, u8 *Str)
   while(*Str != 0){
     for(u32 i = 0; i < 8; i++){
       u16 b = (*Str <= 0x21) ? 0 : FONT_8x11[((*Str-0x22)*8)+i];
+      if(TextSize) b = TallGlyph(b);
       if((*Str == 0x21) && (i == 4)) break;
       for(u32 j = 0x800; j > 0; j >>= 1) WrPxl((b & j) ? ForeGrnd : BackGrnd);
     }
@@ -289,6 +320,20 @@ void PrintStr(u8 ColorNo, u8 Mode, u8 *Str)
 /*******************************************************************************
  
 *******************************************************************************/
+void PrintWideStr(u8 ColorNo, u8 Mode, u8 *Str, u8 width)
+{
+  u16 fg = Palette[Mode ? BLANK : ColorNo], bg = Palette[Mode ? ColorNo : BLANK];
+  for(u8 y = 0; y < 12; y++) WrPxl(bg);
+  while(*Str) {
+    u8 columns = *Str == '!' ? width/2 : width;
+    for(u8 x = 0; x < columns; x++) {
+      u16 bits = *Str <= 0x21 ? 0 : FONT_8x11[(*Str-0x22)*8+x*8/width];
+      bits = TallGlyph(bits);
+      for(u16 mask = 0x800; mask; mask >>= 1) WrPxl(bits & mask ? fg : bg);
+    }
+    Str++;
+  }
+}
 void AddStr(u8 ColorNo, u8 Mode, u8 *Str)
 {
   u16 ForeGrnd = Palette[(Mode) ? BLANK : ColorNo];
@@ -296,6 +341,7 @@ void AddStr(u8 ColorNo, u8 Mode, u8 *Str)
   while(*Str != 0){
     for(u32 i = 0; i < 8; i++){
       u32 b = (*Str <= 0x21) ? 0 : FONT_8x11[((*Str-0x22)*8)+i];
+      if(TextSize) b = TallGlyph(b);
       if((*Str == 0x21) && (i == 4)) break;
       for(u32 j = 0x800; j > 0; j >>= 1) WrPxl((b & j) ? ForeGrnd : BackGrnd);
     }
@@ -350,6 +396,7 @@ void DrawTags(void)
 *******************************************************************************/
 void UpdateTag(void)
 {
+  if(Layout) return;                       // project: other layouts draw tags in the plot
   DrawTags();
   PxlPosi(MAX_X+1, MIN_Y-1);
   for(u8 y = MIN_Y-1; y < MAX_Y+2; y++) WrPxl(Palette[BLANK]); // Clear last col
@@ -401,7 +448,7 @@ void UpdateTag(void)
 /*******************************************************************************
 
 *******************************************************************************/
-void DisplayWaveForm(void)
+void ClassicWaveForm(void)                         // project: DisplayWaveForm() is in Layout.c
 { 
   u16 Buf0[210], Buf1[210];
   u16 T0P = (Menu[T_0].Val-Menu[XNP].Val)*30;                // T0 标线位置
@@ -422,8 +469,9 @@ void DisplayWaveForm(void)
   u16 VtF = Menu[V_T].Flg & INVR;                            // Vt 游标显示标志
   
   FpsCnt++;
-  LCD_WrBlock(MIN_X, MIN_Y, MIN_X+X_SIZE, MIN_Y+Y_SIZE);          // 设显示区域
+  LCD_WrBlock(MIN_X, MIN_Y+PlotFloor, MIN_X+X_SIZE, MIN_Y+Y_SIZE);          // 设显示区域
   for(u32 Col = X_BASE; Col <= X_SIZE; Col++){
+    if((Col & 63) == 0) PollDisplayReads();
     u16* p = (Col & 1) ? Buf1 : Buf0;                             // 切换缓冲区
     u32* p32 = (u32*)p;
     u16 Fill = (Col == X_BASE || Col == X_SIZE) ? GrC : BgC;
@@ -467,15 +515,15 @@ void DisplayWaveForm(void)
       if(Col%3 == 0) {
         if(V1F) p[V1P] |= CsC;                               // 画 V1 游标线
         if(V2F) p[V2P] |= CsC;                               // 画 V2 游标线
-        if(VtF) p[VtP] |= VtC;                               // 画 Vt 游标线
+        if(VtF && !YnHide[VtS]) p[VtP] |= VtC;                               // 画 Vt 游标线
       }
     } else {
       p[V1P] |= CsC, p[V1P-1] |= CsC, p[V1P+1] |= CsC;       // 画 V1 游标端点
       p[V2P] |= CsC, p[V2P-1] |= CsC, p[V2P+1] |= CsC;       // 画 V2 游标端点
-      p[VtP] |= VtC, p[VtP-1] |= VtC, p[VtP+1] |= VtC;       // 画 Vt 游标端点
+      if(!YnHide[VtS]) p[VtP] |= VtC, p[VtP-1] |= VtC, p[VtP+1] |= VtC;       // 画 Vt 游标端点
     }
     if(Col == X_BASE+1 || Col == X_SIZE-1){
-      p[V1P] |= CsC, p[V2P] |= CsC, p[VtP] |= VtC;           // 画 V1,V2,Vt 端点
+      p[V1P] |= CsC, p[V2P] |= CsC; if(!YnHide[VtS]) p[VtP] |= VtC;           // 画 V1,V2,Vt 端点
     }
     if(Col == T1P && T1F)
       for(u32 y = 1; y <= Y_SIZE; y += 3) p[y] |= CsC;       // 画 T1 游标线
@@ -510,7 +558,7 @@ void DisplayWaveForm(void)
       }
     }
     Hw.pLCD_DmaWait();
-    Hw.pLCD_DmaSend((u32)p, Y_SIZE + 1);
+    Hw.pLCD_DmaSend((u32)(p+PlotFloor), Y_SIZE + 1 - PlotFloor);
   }
   Hw.pLCD_DmaWait(); 
 }
@@ -519,23 +567,19 @@ void DisplayWaveForm(void)
 *******************************************************************************/
 void Litimg(void)
 {
-  #define IMG_X0      109
-  #define IMG_Y0      215
-
+  if(Layout){ LayoutBar(); return; }
+  u8  hiddenCD = !Menu[T3S].Val + !Menu[T4S].Val;
+  u16 channelWidth = hiddenCD ? 4*(hiddenCD == 2 ? 14 : 12)+1 : 36;   // as in MenuTopX()
+  u16 IMG_X0 = MenuTopX(RNB) + (MenuCellHidden(RNB) ? 0 : channelWidth);
+  u16 IMG_Y0 = 216;
+  u16 imageWidth = MenuTopX(TIM)-IMG_X0-4;
   u16 ForeGrnd = Palette[XATTR], BackGrnd = Palette[BLANK];
   RowPosi(IMG_X0, IMG_Y0);
-  for(u32 n = 0; n < 24; n++){                         // 画缓冲区缩略图
-    u8* p = (u8*)BUF_IMG;
-    for(u32 i = 0; i < 8; i++){
-      for(u32 k = 0; k < 12; k++) WrPxl(((*p >> k) & 1) ? ForeGrnd : BackGrnd);
-      p++;
-    }
+  for(u32 x = 0; x < imageWidth+4; x++) {
+    u8 bits = ((u8*)BUF_IMG)[x%8];
+    for(u32 y = 0; y < 12; y++) WrPxl((x < 2 || x >= imageWidth+2 || ((bits >> y)&1)) ? ForeGrnd : BackGrnd);
   }
-  for(u32 y = 0; y < 24; y++) WrPxl(ForeGrnd);         // End line
-  RowPosi(IMG_X0, IMG_Y0);
-  for(u32 y = 0; y < 24; y++) WrPxl(ForeGrnd);         // Start Line
-  
-  u16 ViewX = IMG_X0+2+(Menu[XNP].Val*30*192)/4096, ViewW = (360*192)/4096;
+  u16 ViewX = IMG_X0+2+(Menu[XNP].Val*30*imageWidth)/4096, ViewW = (360*imageWidth)/4096;
   PxlPosi(ViewX, IMG_Y0+1);
   for(u32 y = 0; y < 9; y++) WrPxl(WHT);
   LCD_WrBlock(ViewX, IMG_Y0+1, ViewX+ViewW, IMG_Y0+1);
@@ -545,7 +589,7 @@ void Litimg(void)
   PxlPosi(ViewX+ViewW, IMG_Y0+1);
   for(u32 y = 0; y < 9; y++) WrPxl(WHT);
   
-  u16 T0Ptr = IMG_X0+1+(Menu[T_0].Val*30*24*8)/0x1000;
+  u16 T0Ptr = IMG_X0+1+(Menu[T_0].Val*30*imageWidth)/0x1000;
   LCD_WrBlock(T0Ptr-2, IMG_Y0+10, T0Ptr+3, IMG_Y0+11);
   ForeGrnd = Palette[Menu[V_T].Src];                  // 由触发来源选择指针颜色
   for(u32 n = 0; n < 12; ++n) WrPxl(ForeGrnd);

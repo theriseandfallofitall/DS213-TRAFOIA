@@ -14,31 +14,48 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+CASEFIX_MANIFEST="build/.casefix-symlinks"
+
 if [ "${1:-}" = "clean" ]; then
+  # Remove only symlinks recorded by this build script, never every symlink in
+  # vendor source trees. Validate each manifest path before unlinking it.
+  if [ -f "$CASEFIX_MANIFEST" ]; then
+    while IFS= read -r link; do
+      case "$link" in Program/*|Libraries/*) [ -L "$link" ] && rm -f -- "$link" ;; esac
+    done < "$CASEFIX_MANIFEST"
+  fi
   make clean >/dev/null 2>&1 || true
-  # Remove only symlinks we may have created under the include trees.
-  find Program Libraries -type l -delete 2>/dev/null || true
   echo "cleaned."
   exit 0
 fi
 
 command -v arm-none-eabi-gcc >/dev/null || { echo "error: arm-none-eabi-gcc not on PATH"; exit 1; }
 
-# --- Create case-fix symlinks so every #include "X.h" resolves on a case-sensitive FS.
-# Scans all sources, and for any included header whose exact-case file is missing but a
-# case-insensitive match exists, drops a symlink next to the match. Self-maintaining as
-# new includes are added (e.g. when we add the control-hook source).
-inc_names=$(grep -rho '#include[[:space:]]*"[^"]*"' --include=*.c --include=*.h Program Libraries \
-  | sed 's/.*"\(.*\)"/\1/' | sort -u)
-made=0
-for n in $inc_names; do
-  base=$(basename "$n")
-  find Program Libraries -type f -name "$base" | grep -q . && continue   # exact case exists
-  match=$(find Program Libraries -type f -iname "$base" | head -1)
-  [ -z "$match" ] && continue                                            # std/lib header, ignore
-  ln -sf "$(basename "$match")" "$(dirname "$match")/$base" && made=$((made+1))
-done
-[ "$made" -gt 0 ] && echo "case-fix symlinks created: $made"
+# Case aliases are needed only on case-sensitive filesystems. MINGW/MSYS are
+# case-insensitive; creating aliases there can point back to the same file.
+case "$(uname -s 2>/dev/null || echo unknown)" in
+  MINGW*|MSYS*) ;;
+  *)
+    mkdir -p build
+    touch "$CASEFIX_MANIFEST"
+    inc_names=$(grep -rho '#include[[:space:]]*"[^"]*"' --include=*.c --include=*.h Program Libraries \
+      | sed 's/.*"\(.*\)"/\1/' | sort -u)
+    made=0
+    for n in $inc_names; do
+      base=$(basename "$n")
+      find Program Libraries -type f -name "$base" | grep -q . && continue
+      match=$(find Program Libraries -type f -iname "$base" | head -1)
+      [ -z "$match" ] && continue
+      target="$(dirname "$match")/$base"
+      if [ -e "$target" ] || [ -L "$target" ]; then continue; fi
+      if ln -s "$(basename "$match")" "$target"; then
+        printf '%s\n' "$target" >> "$CASEFIX_MANIFEST"
+        made=$((made+1))
+      fi
+    done
+    [ "$made" -gt 0 ] && echo "case-fix symlinks created: $made"
+    ;;
+esac
 
 make
 echo

@@ -1,5 +1,10 @@
 # Optional legacy DS213_ECHO recovery image
 
+> **Before any SWD work:** never do a full chip erase, or write the bootloader, without a full backup
+> of your own chip's 512 KB flash. The licence number (the word at `0x080000FC`) lives in the
+> bootloader and belongs to that one scope. See [docs/INSTALL.md](../../docs/INSTALL.md#keep-the-licence-number).
+
+
 The custom firmware for this project is **`release/DS213_scope.hex`**. It remains included.
 This optional older third-party image is only for restoring a stock-style DS213_ECHO application.
 It is downloaded directly from upstream, not redistributed in this repository. Its GPL text is

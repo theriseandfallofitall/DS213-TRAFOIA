@@ -24,6 +24,7 @@ import math
 import re
 import threading
 import time
+from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import ds213ctl
@@ -33,7 +34,7 @@ from ds213ctl import ITEMS, VALUES, ITEM_META, MEAS_CH, NODATA, meas_value
 # Control items surfaced in the GUI panel (curated subset of ITEMS -- the live
 # scope knobs, not the cursor/cal internals like CAL/V_1/T_0/XNP/BTY).
 CONTROL_ITEMS = ["CPA", "RNA", "CPB", "RNB", "TIM", "TRG", "SYN", "V_T",
-                 "OUT", "FRQ", "T3S", "T4S", "TM1", "TM2", "VM1", "VM2", "RUN"]
+                 "OUT", "FRQ", "T3S", "T4S", "TM1", "TM2", "VM1", "VM2", "RUN", "XNP", "T_0", "BTY"]
 MEAS_ORDER = ["Vpp", "Vmax", "Vmin", "Vavg", "Vrms", "Frq", "Cyc", "Duty"]
 
 _TIM_UNIT = {"S": 1.0, "mS": 1e-3, "uS": 1e-6, "nS": 1e-9}
@@ -83,6 +84,9 @@ def track_integrity(tracks):
 # Backends: a live one wrapping Scope, and a hardware-free synthetic one. Both
 # expose the same surface; the HTTP layer never touches the device directly.
 # --------------------------------------------------------------------------- #
+SCREEN_OPEN = "An analysis view or the decoder is open on the scope: close it there to see the trace"
+
+
 class LiveBackend:
     """Serialised access to a real DS213 over the control channel, resilient to the
     device disappearing: the DS213 re-enumerates on a power blip (/dev/sdb<->sdc,
@@ -93,10 +97,16 @@ class LiveBackend:
         self._dev_arg = dev
         self.scope = None
         self.lock = threading.Lock()
+        self.action_lock = threading.Lock()
+        self._cache_lock = threading.Lock()
         self.menu = {}                       # last-read menu values, for track gating
-        self.ypos = {"A": 100, "B": 100}     # last-sent Yn (write-only on the device)
+        self.ypos = {"A": None, "B": None, "C": None, "D": None}   # refreshed from device readback
         self._capa = None                    # None=unknown, True/False=CAPA support
+        self._capa_probe_at = 0.0
+        self._frame_cache = None
+        self._frame_cache_at = 0.0
         self._reboot_until = 0.0             # don't touch the block device until this time
+        self.paused = False                  # explicit USB release for MCP/other clients
         self.conn = {"state": "connecting", "dev": None, "msg": ""}
         self._connect()                      # best-effort; never fatal at startup
 
@@ -106,26 +116,23 @@ class LiveBackend:
 
     # -- connection lifecycle ------------------------------------------------ #
     def _connect(self):
-        """(Re)find and open the scope disk. Returns True on success; never raises
-        (Scope() SystemExits on a missing/renamed/size-0 disk -- caught here so the
-        server stays up and the UI shows 'disconnected' while it waits).
-
-        After a reboot the device re-enumerates and can briefly present BOTH a stale
-        node (size 0 / old /dev/sdb) and the fresh one (e.g. /dev/sdc). find_scope_disk
-        then returns a LIST, which Scope() rejects ('multiple candidates'). So when no
-        explicit --dev was given, resolve the candidates ourselves and open the first
-        that constructs cleanly (the stale node fails Scope()'s size/vendor checks and
-        is skipped) -- this is what lets the GUI rediscover the scope after a reboot."""
+        """(Re)find one verified scope disk. Ambiguous candidates stay disconnected;
+        the next poll retries discovery after re-enumeration."""
         if self._dev_arg is not None:
             cands = [self._dev_arg]
         else:
             found = ds213ctl.find_scope_disk()
             cands = found if isinstance(found, list) else ([found] if found else [])
+        if len(cands) > 1:
+            self.scope = None
+            self.conn = {"state": "disconnected", "dev": None,
+                         "msg": f"multiple DS213 candidates: {cands}"}
+            return False
         last = "no scope disk found"
         for d in cands:
             try:
                 sc = ds213ctl.Scope(d)
-            except (SystemExit, OSError, ValueError) as e:
+            except (OSError, ValueError) as e:
                 last = str(e); continue
             self.scope = sc
             self._capa = None                # re-probe CAPA on the fresh device
@@ -143,7 +150,13 @@ class LiveBackend:
         except OSError:
             pass
         self.scope = None
+        with self._cache_lock:
+            self._frame_cache = None
         self.conn = {"state": "disconnected", "dev": None, "msg": str(e)}
+
+    def invalidate_frame(self):
+        with self._cache_lock:
+            self._frame_cache = None
 
     def _io(self, fn, default):
         """Run fn(scope) under the lock, reconnecting first if needed. An OSError
@@ -156,34 +169,111 @@ class LiveBackend:
         while holding this lock -- which stalls every GUI request and is why the GUI
         appeared unable to rediscover the scope. Waiting the window out lets the device
         finish re-enumerating, then the first reconnect opens the fresh node cleanly."""
-        with self.lock:
+        if not self.lock.acquire(timeout=0.2):
+            self.conn = {"state": "busy", "dev": getattr(self.scope, "dev", None),
+                         "msg": "scope I/O is still pending"}
+            return self._failure(default, TimeoutError("scope I/O is busy; retry shortly"))
+        try:
             if time.monotonic() < self._reboot_until:
                 self.conn = {"state": "rebooting", "dev": None,
                              "msg": "device rebooting…"}
                 return default
+            if self.paused:
+                return self._failure(default, RuntimeError("USB link released for another client"))
             if self.scope is None and not self._connect():
                 return default
             try:
-                return fn(self.scope)
+                result = fn(self.scope)
+                if self.conn.get("state") == "busy":
+                    self.conn = {"state": "live", "dev": self.scope.dev, "msg": ""}
+                return result
+            except TimeoutError as e:
+                self._drop(e)
+                return self._failure(default, e)
             except OSError as e:
                 self._drop(e)
-                return default
-            except (TimeoutError, ValueError):
-                return default
+                return self._failure(default, e)
+            except ValueError as e:
+                return self._failure(default, e)
+        finally:
+            self.lock.release()
+
+    def _action_io(self, fn, default):
+        """Serialize a mutating GUI action separately from background reads."""
+        if not self.action_lock.acquire(blocking=False):
+            return {"ok": False, "error": "another device action is already running"}
+        try:
+            return self._io(fn, default)
+        finally:
+            self.action_lock.release()
+
+    def link(self, release):
+        if not self.lock.acquire(timeout=0.2):
+            return {"ok": False, "error": "scope I/O is busy"}
+        try:
+            if release:
+                if self.scope:
+                    self.scope.close()
+                    self.scope = None
+                self.invalidate_frame()
+                self.paused = True
+                self.conn = {"state": "released", "dev": None, "msg": "USB link released for another client"}
+                return {"ok": True, "released": True}
+            self.paused = False
+            if time.monotonic() < self._reboot_until:
+                return {"ok": False, "released": False, "conn": self.conn,
+                        "error": "device is rebooting; wait for reconnect"}
+            if self.scope is None:
+                self._connect()
+            return {"ok": self.scope is not None, "released": False, "conn": self.conn,
+                    **({"error": self.conn.get("msg") or "device not connected"} if self.scope is None else {})}
+        finally:
+            self.lock.release()
+
+    @staticmethod
+    def _failure(default, error):
+        if isinstance(default, dict) and default.get("ok") is False:
+            return {**default, "msg": str(error)}
+        if isinstance(default, dict) and "error" in default:
+            return {**default, "error": str(error)}
+        return default
 
     def read_menu(self, items=None):
         items = items or CONTROL_ITEMS
+        if self.paused or time.monotonic() < self._reboot_until or self.action_lock.locked():
+            return {**{it: self.menu.get(it) for it in items},
+                    **{"YN_"+ch: value for ch, value in self.ypos.items()},
+                    "conn": dict(self.conn), "released": self.paused}
 
         def fn(s):
             out = {}
             for it in items:
                 try:
                     out[it] = s.get(it)
-                except (TimeoutError, ValueError):
+                except ds213ctl.UnsupportedCommand:
                     out[it] = None
+                except (TimeoutError, OSError, ValueError) as e:
+                    self._drop(e)
+                    out.update({name: None for name in items if name not in out})
+                    return out
             self.menu.update({k: v for k, v in out.items() if v is not None})
+            for ch in ("A", "B", "C", "D"):
+                try:
+                    self.ypos[ch] = s.get_position(ch)
+                except ds213ctl.UnsupportedCommand:
+                    break
+                except (OSError, ValueError) as e:
+                    self._drop(e)
+                    break
+            for ch in "ABCD":
+                out["YN_"+ch] = self.ypos[ch]
+            try:
+                out["trigger_source"] = "ABCD"[s.get_trigger("A")[1]]
+            except ds213ctl.UnsupportedCommand:
+                pass
             return out
-        return self._io(fn, {it: None for it in items})
+        result = self._io(fn, {it: None for it in items})
+        return {**result, "conn": dict(self.conn), "released": self.paused}
 
     def _track_names(self):
         names = ["CHA", "CHB"]
@@ -194,24 +284,85 @@ class LiveBackend:
         return names
 
     def read_traces(self):
+        return self.read_frame()["tracks"]
+
+    def read_frame(self):
+        """Return traces with scale, timebase and ground from one serialized frame.
+        The short cache lets the GUI and recorder share acquisitions."""
+        now = time.monotonic()
+        with self._cache_lock:
+            if self._frame_cache is not None and now - self._frame_cache_at < 0.12:
+                return self._frame_cache
+            cached = self._frame_cache
         names = self._track_names()
 
         def fn(s):
-            if self._capa is not False:          # try the 1-round-trip batch first
+            now = time.monotonic()
+            if self._capa is not False or now >= self._capa_probe_at:
                 try:
-                    allt = s.capture_all()
+                    if hasattr(s, "capture_frame"):
+                        packed = s.capture_frame()
+                        allt, values, ypos = packed["tracks"], packed["menu"], packed["ypos"]
+                    else:
+                        allt = s.capture_all()
+                        values = {item: s.get(item) for item in ("RNA", "RNB", "TIM", "CPA", "CPB")}
+                        ypos = {"A": s.get_position("A"), "B": s.get_position("B")}
                     self._capa = True
-                    return {nm: allt[nm] for nm in names if nm in allt}
-                except (TimeoutError, ValueError):
-                    self._capa = False           # firmware lacks CAPA -> per-track
-            out = {}
-            for nm in names:
+                    self.menu.update(values)
+                    tracks = {nm: allt[nm] for nm in self._track_names() if nm in allt}
+                except ds213ctl.UnsupportedCommand:
+                    self._capa = False
+                    self._capa_probe_at = now + 30.0
+                    try:
+                        values = {item: s.get(item) for item in ("RNA", "RNB", "TIM", "CPA", "CPB")}
+                        ypos = {"A": s.get_position("A"), "B": s.get_position("B")}
+                        tracks = self._capture_individual(s, names)
+                    except ds213ctl.ScreenOpenError:
+                        return self._screen_open(names)
+                    except (TimeoutError, OSError, ValueError) as e:
+                        self._drop(e)
+                        return self._empty_frame(names)
+                except ds213ctl.ScreenOpenError:
+                    return self._screen_open(names)
+                except (TimeoutError, OSError, ValueError) as e:
+                    self._drop(e)
+                    return self._empty_frame(names)
+            else:
                 try:
-                    out[nm] = s.capture(nm)
-                except (TimeoutError, ValueError):
-                    out[nm] = []
-            return out
-        return self._io(fn, {nm: [] for nm in names})
+                    values = {item: s.get(item) for item in ("RNA", "RNB", "TIM", "CPA", "CPB")}
+                    ypos = {"A": s.get_position("A"), "B": s.get_position("B")}
+                    tracks = self._capture_individual(s, names)
+                except ds213ctl.ScreenOpenError:
+                    return self._screen_open(names)
+                except (TimeoutError, OSError, ValueError) as e:
+                    self._drop(e)
+                    return self._empty_frame(names)
+            if self.conn.get("msg") == SCREEN_OPEN:
+                self.conn = {**self.conn, "msg": ""}
+            self.menu.update(values)
+            self.ypos = ypos
+            frame = {"tracks": tracks, "menu": dict(values), "ypos": dict(self.ypos)}
+            with self._cache_lock:
+                self._frame_cache, self._frame_cache_at = frame, time.monotonic()
+            return frame
+        result = self._io(fn, self._empty_frame(names))
+        # Keep the last good trace visible while a slow USB request is pending.
+        if not result["tracks"] and cached is not None and self.conn.get("state") == "busy":
+            return cached
+        return result
+
+    def _screen_open(self, names):
+        """The link works: say why there is no trace and keep it."""
+        self.conn = {**self.conn, "msg": SCREEN_OPEN}
+        return self._empty_frame(names)
+
+    @staticmethod
+    def _empty_frame(names):
+        return {"tracks": {nm: [] for nm in names}, "menu": {}, "ypos": {"A": None, "B": None}}
+
+    @staticmethod
+    def _capture_individual(s, names):
+        return {nm: s.capture(nm) for nm in names}
 
     def read_meas(self):
         def fn(s):
@@ -219,21 +370,85 @@ class LiveBackend:
             for ch in ("A", "B"):
                 try:
                     out[ch] = s.measure(ch)
-                except (TimeoutError, ValueError):
+                except (ds213ctl.UnsupportedCommand, ds213ctl.ScreenOpenError):
                     out[ch] = None
+                except (TimeoutError, OSError, ValueError) as e:
+                    self._drop(e)
+                    out[ch] = None
+                    out.update({later: None for later in ("A", "B") if later not in out})
+                    break
             return out
         return self._io(fn, {"A": None, "B": None})
 
     def set_item(self, item, val):
         def fn(s):
-            s.set(item, val)
-            try:
-                cur = s.get(item)                  # read back the clamped value
-            except (TimeoutError, ValueError):
-                cur = val
+            reply = s.set(item, val)
+            cur = int(reply.split()[-1]) if isinstance(reply, str) else s.get(item)
             self.menu[item] = cur
+            self.invalidate_frame()
             return cur
-        return self._io(fn, val)
+        return self._action_io(fn, {"error": "device disconnected or write outcome unknown"})
+
+    def device_settings(self, **kwargs):
+        def fn(s):
+            text_size = kwargs.pop("text_size", None)
+            looks = {key: kwargs.pop(key, None) for key in ("theme", "layout")}
+            out = s.device_settings(**kwargs)
+            if text_size is not None:
+                out["text_size"] = s.text_size(text_size)
+            for key, value in looks.items():
+                try:
+                    out[key] = getattr(s, key)(value)
+                except ds213ctl.UnsupportedCommand:      # firmware without it
+                    if value is not None:
+                        raise
+            return out
+        return self._action_io(fn,
+                               {"ok": False, "error": "device settings unavailable"})
+
+    def settings_page(self, page):
+        return self._action_io(lambda s: {"page": s.settings_page(page)},
+                               {"ok": False, "error": "settings page unavailable"})
+
+    def settings_navigate(self, action):
+        return self._action_io(lambda s: {"action": action, "page": s.settings_navigate(action)},
+                               {"ok": False, "error": "settings navigation unavailable"})
+
+    def cursors(self, **kwargs):
+        return self._action_io(lambda s: s.cursors(**kwargs),
+                               {"ok": False, "error": "cursor control unavailable"})
+
+    def probe_status(self, ch, rng):
+        return self._io(lambda s: s.probe_get(ch, rng), {"ok": False, "error": "probe status unavailable"})
+
+    def probe_action(self, action, ch, rng=None, confirmed=False):
+        def fn(s):
+            if action == "zero":
+                if confirmed is not True:
+                    return {"ok": False, "error": "confirm the physically shorted input first"}
+                return {"ok": True, **s.probe_zero(ch, shorted_confirmed=True)}
+            if action == "status":
+                return {"ok": True, **s.probe_get(ch, rng)}
+            if action == "reset":
+                return {"ok": True, "response": s.probe_reset(ch)}
+            if action in ("on", "off"):
+                return {"ok": True, "response": s.probe_toggle(ch, action == "on")}
+            raise ValueError("unknown probe action")
+        return self._action_io(fn, {"ok": False, "error": "probe action unavailable"})
+
+    def user_wave(self, number):
+        def fn(scope):
+            result = scope.user_wave(number)
+            return result if result["ok"] else {**result, "error": f"{result['file']}: {result['state']}"}
+        return self._action_io(fn, {"ok": False, "error": "user waveform unavailable"})
+
+    def file_action(self, action, number, overwrite=False):
+        def fn(scope):
+            result = scope.file_action(action, number, overwrite=False)
+            ok = result.get("status") == "ok" and result.get("error_code", 0) == 0
+            return {**result, "ok": ok,
+                    **({} if ok else {"error": result.get("error_name") or "file operation failed"})}
+        return self._action_io(fn, {"ok": False, "error": "file tool unavailable"})
 
     def snapshot(self):
         return self._io(lambda s: s.snapshot(), None)
@@ -242,112 +457,49 @@ class LiveBackend:
         """TRUE LCD screenshot rows, or None if the SROW firmware isn't present."""
         return self._io(lambda s: s.device_screen(), None)
 
-    def autoscale(self, ch, coupling):
-        """Autoscale a channel AND centre its trace, returning both the chosen range
-        and the Yn it was parked at so the GUI's Y-pos slider can follow (Yn is
-        write-only on the device, so the host must report what it picked)."""
-        ch0 = ch in ("A", "a", 0, "0")
-        rnit, trk = ("RNA", "CHA") if ch0 else ("RNB", "CHB")
-        key = "A" if ch0 else "B"
-
-        def fn(s):
-            rng = s.autoscale(ch, coupling=coupling)
-            yn = self._center_vertically(ch, rnit, trk)
-            self.ypos[key] = yn
-            rng = VALUES[rnit][s.get(rnit)]        # range may have widened on centre
-            return {"range": rng, "yn": yn}
-        return self._io(fn, {"range": None, "yn": self.ypos[key]})
+    def autoscale(self, ch, coupling=None):
+        """Use the calibrated device sweep without changing probe or coupling."""
+        key = str(ch).upper()
+        if key not in ("A", "B"):
+            raise ValueError("autoscale requires A or B")
+        def fn(scope):
+            result = dict(scope.scale_channel(key))
+            result["range"] = ds213ctl.vdiv_label(result["range_index"], scope.get("CP" + key))
+            result["fill_pct"] = round(result["span"] / 2, 1)
+            self.ypos[key] = result["yn"]
+            self.invalidate_frame()
+            if result["status"] != "ok":
+                result["error"] = result["status"].replace("_", " ")
+            return result
+        return self._action_io(fn, {"error": "device disconnected or scale outcome unknown"})
 
     def position(self, ch, val):
-        key = "A" if ch in ("A", "a", 0, "0") else "B"
-        self.ypos[key] = int(val)
-        return self._io(lambda s: (s.position(ch, val), int(val))[1], int(val))
+        key = "ABCD"[int(ch)] if str(ch).isdigit() else str(ch).upper()
+        def fn(s):
+            s.position(ch, val)
+            actual = int(s.get_position(ch))
+            self.ypos[key] = actual
+            self._frame_cache = None
+            return actual
+        return self._action_io(fn, {"error": "device disconnected or write outcome unknown"})
 
     def trigger(self, ch, val):
-        return self._io(lambda s: (s.trigger_level(ch, val), int(val))[1], int(val))
-
-    def _center_vertically(self, ch, rnit, trk):
-        """Centre a channel's swing on screen so neither peak is cut off. Parks the
-        baseline mid-screen, finds the captured swing's pixel midpoint, then moves
-        Yn so that midpoint sits at screen centre (Yn<->pixel is ~unit-slope per
-        selftest: Yn70->mid105, Yn130->mid166, so Yn = 200 - mid). If a peak still
-        hugs an edge, widens one V/div and retries so the full swing stays visible.
-        Returns the Yn it ended on (the value the host now believes the trace sits at)."""
-        s = self.scope
-        yn = 100
-        for _ in range(3):
-            s.position(ch, 100); yn = 100; time.sleep(0.4)
-            s.capture(trk); time.sleep(0.2)              # flush stale frame
-            samp = [v for v in s.capture(trk) if v != NODATA and 0 <= v <= 200]
-            if not samp:
-                return yn
-            lo, hi = min(samp), max(samp)
-            rn = s.get(rnit)
-            if (lo <= 6 or hi >= 194) and rn < len(VALUES[rnit]) - 1:
-                s.set(rnit, rn + 1); time.sleep(0.5)     # clipping -> widen, retry
-                continue
-            mid = (lo + hi) / 2
-            yn = max(5, min(195, round(200 - mid)))
-            s.position(ch, yn)
-            time.sleep(0.3)
-            return yn
-        return yn
+        return self._action_io(lambda scope: (scope.trigger_level(ch, val), scope.get_trigger(ch)[0])[1],
+                               {"error": "device disconnected or trigger outcome unknown"})
 
     def autoset(self, src="A"):
-        """One-button signal hunt: find which input has a signal, autoscale it,
-        centre its swing so no edge is clipped, pick a timebase that frames ~3
-        cycles, and arm a mid-screen rising trigger on it. Returns a summary the UI
-        narrates. Runs AUTO sync so it free-runs."""
-        def fn(s):
-            s.set("RUN", 1)                          # SMPL
-            s.set("SYN", 0)                          # AUTO (free-running)
-            s.set("TRG", 1)                          # RISE
-            best, found = None, []
-            for ch, cpit, rnit, trk in (("A", "CPA", "RNA", "CHA"),
-                                        ("B", "CPB", "RNB", "CHB")):
-                # Detect at the COARSEST range first: nothing clips there, so a
-                # real (even off-screen) signal shows swing, while a dead input
-                # stays flat. Autoscale would otherwise be fooled by a rail-pinned
-                # clipped trace looking "flat".
-                s.set(cpit, VALUES[cpit].index("AC"))
-                s.set(rnit, len(VALUES[rnit]) - 1)   # 10V/div
-                time.sleep(0.6)
-                s.capture(trk); time.sleep(0.2)      # flush one stale frame
-                if _is_flat(s.capture(trk)):
-                    continue
-                s.autoscale(ch, coupling="AC")
-                yn = self._center_vertically(ch, rnit, trk)  # full swing on-screen
-                self.ypos["A" if ch == "A" else "B"] = yn
-                rng = VALUES[rnit][s.get(rnit)]          # range may have widened
-                try:
-                    m = s.measure(ch)
-                except (TimeoutError, ValueError):
-                    m = {}
-                vpp = meas_value(m.get("Vpp")) or 0.0
-                cand = {"ch": ch, "range": rng, "frq": meas_value(m.get("Frq")),
-                        "vpp": vpp}
-                found.append(cand)
-                if best is None or vpp > best["vpp"]:
-                    best = cand
-            if best is None:
-                return {"ok": False, "msg": "no signal on CH A or CH B"}
-            if best["frq"]:
-                idx = pick_tim(best["frq"])
-                if idx is not None:
-                    s.set("TIM", idx)
-                    best["tim"] = VALUES["TIM"][idx]
-            s.set("V_T", 100)                        # trigger level mid-screen
-            s.trigger_level(best["ch"], 128)         # arm + select source
-            self.menu["V_T"] = 100
-            best["channels"] = [c["ch"] for c in found]
-            return best
-        best = self._io(fn, None)
-        if best is None:
-            return {"ok": False, "msg": "device not connected"}
-        if best.get("ok") is False:
-            return best
-        best["ok"] = True
-        return best
+        """Delegate calibrated scaling and timebase selection to firmware AUTO."""
+        def fn(scope):
+            response = scope.autoset()
+            self.invalidate_frame()
+            source = scope.get_trigger("A")[1]
+            ch = "ABCD"[source]
+            out = {"ok": "none" not in response.lower() and "t/o" not in response.lower(),
+                   "msg": response, "ch": ch, "tim": VALUES["TIM"][scope.get("TIM")]}
+            if ch in "AB":
+                out["range"] = ds213ctl.vdiv_label(scope.get("RN"+ch), scope.get("CP"+ch))
+            return out
+        return self._action_io(fn, {"ok": False, "msg": "device disconnected or AUTO outcome unknown"})
 
     # --- on-device routines exposed straight from the firmware control channel ---
     def fw_autoset(self):
@@ -355,30 +507,54 @@ class LiveBackend:
         trigger). Blocking on the device (~few s). Distinct from autoset() above, which
         is the host-side hunt; both frame the signal but this one runs entirely on-chip."""
         return self._io(lambda s: {"ok": True, "msg": s.autoset()},
-                        {"ok": False, "msg": "device not connected"})
+                        {"ok": False, "msg": "device disconnected or operation outcome unknown"})
 
     def zero(self):
         return self._io(lambda s: {"ok": True, "msg": s.zero()},
                         {"ok": False, "msg": "device not connected"})
 
     def calibrate(self):
-        return self._io(lambda s: {"ok": True, "msg": s.calibrate()},
-                        {"ok": False, "msg": "device not connected"})
+        def fn(scope):
+            response = scope.calibrate()
+            fields = response.split()
+            partial = fields[:3] == ["OK", "CAL", "PARTIAL"]
+            if fields != ["OK", "CAL"] and not (partial and len(fields) == 5):
+                return {"ok": False, "error": response or "calibration failed"}
+            masks = {"A": int(fields[3]), "B": int(fields[4])} if partial else {"A": 0, "B": 0}
+            skipped = {ch: [VALUES["RNA"][i] for i in range(10) if mask & (1 << i)]
+                       for ch, mask in masks.items()}
+            details = "; ".join(ch+": "+", ".join(ranges) for ch, ranges in skipped.items() if ranges)
+            return {"ok": True, "partial": partial, "skipped_ranges": skipped,
+                    "msg": "Calibration partial; skipped "+details if partial else response}
+        return self._action_io(fn, {"ok": False, "msg": "device not connected"})
 
     def reboot(self):
-        r = self._io(lambda s: {"ok": True, "msg": s.reboot()},
-                     {"ok": False, "msg": "device not connected"})
-        # RST is fire-and-forget: the device resets + re-enumerates (often on a new
-        # /dev/sdX), so the current Scope's O_DIRECT fd is now stale. Drop it AND set a
-        # grace window so _io() leaves the block device completely alone until the USB
-        # re-enumeration settles (~10 s) -- otherwise a read on the half-dead old node
-        # blocks for the kernel I/O timeout under the lock and the GUI hangs for minutes
-        # instead of rediscovering. After the window the first poll reconnects cleanly.
-        with self.lock:
+        if not self.lock.acquire(timeout=0.2):
+            return {"ok": False, "msg": "scope I/O is busy; reboot command was not sent"}
+        try:
+            if self.paused:
+                return {"ok": False, "msg": "USB link is released; resume it before reboot"}
+            if time.monotonic() < self._reboot_until:
+                return {"ok": False, "msg": "device is already rebooting; wait for reconnect"}
+            if self.scope is None and not self._connect():
+                return {"ok": False, "msg": "device not connected"}
+            try:
+                msg = self.scope.reboot()
+            except (TimeoutError, OSError, ValueError) as e:
+                return {"ok": False, "msg": f"reboot outcome unknown: {e}"}
             self._drop(Exception("device rebooting"))
             self._reboot_until = time.monotonic() + 10.0
             self.conn = {"state": "rebooting", "dev": None, "msg": "device rebooting…"}
-        return r
+            return {"ok": True, "msg": msg}
+        finally:
+            self.lock.release()
+
+    def diagnostic(self, action):
+        methods = {"dtest": "dtest", "log": "decode_log", "terminal": "term_buffer"}
+        if action not in methods:
+            raise ValueError("unknown diagnostic")
+        return self._action_io(lambda scope: {"ok": True, "result": (scope._exchange("DTEST", "DTEST", parse=lambda text, data: text) if action == "dtest" else getattr(scope, methods[action])())},
+                               {"ok": False, "error": "diagnostic unavailable"})
 
     def decode(self, proto="UART", baud="9600", src="A"):
         return self._io(lambda s: {"ok": True, **s.decode(proto, baud, src)},
@@ -394,17 +570,46 @@ class SyntheticBackend:
         self.menu = {it: (ITEM_META[it][0]) for it in CONTROL_ITEMS}
         self.menu.update({"RNA": 8, "RNB": 8, "TIM": 14, "OUT": 3, "FRQ": 10,
                           "RUN": 1, "CPA": 2, "CPB": 2, "V_T": 100})
-        self.ypos = {"A": 100, "B": 100}
+        self.ypos = {"A": 100, "B": 100, "C": 100, "D": 100}
+        self.files = set()
+        self.trigger_source = "A"
+        self.device_prefs = {"backlight": 80, "volume": 10, "standby": 5, "pc_link": True, "text_size": 0,
+                             "theme": "classic", "layout": "classic"}
+        self.cursor_values = {"v1": 112, "v2": 87, "t1": 90, "t2": 120}
         self.phase = 0.0
 
     label = "synthetic (no device)"
     conn = {"state": "synthetic", "dev": "synthetic", "msg": ""}
 
+    def link(self, release):
+        self.paused = bool(release)
+        self.conn = {"state": "released" if release else "synthetic", "dev": "synthetic", "msg": ""}
+        return {"ok": True, "released": self.paused, "conn": self.conn}
+
     def read_menu(self, items=None):
         items = items or CONTROL_ITEMS
-        return {it: self.menu.get(it) for it in items}
+        return {**{it: self.menu.get(it) for it in items}, **{"YN_"+ch:v for ch,v in self.ypos.items()},
+                "trigger_source": self.trigger_source, "conn": dict(self.conn), "released": getattr(self,"paused",False)}
 
     def read_traces(self):
+        return self.read_frame()["tracks"]
+
+    def read_frame(self):
+        now = time.monotonic()
+        with self.lock:
+            if getattr(self, "_frame_cache", None) is not None and now - self._frame_cache_at < 0.12:
+                return self._frame_cache
+            tracks = self._make_traces()
+            self._frame_cache = {"tracks": tracks, "menu": dict(self.menu),
+                                 "ypos": dict(self.ypos)}
+            self._frame_cache_at = time.monotonic()
+            return self._frame_cache
+
+    def invalidate_frame(self):
+        with self.lock:
+            self._frame_cache = None
+
+    def _make_traces(self):
         self.phase += 0.35
         a = [int(100 + 80 * math.sin(x / 14 + self.phase)) for x in range(360)]
         period = 40
@@ -433,6 +638,37 @@ class SyntheticBackend:
         self.menu[item] = self._clamp(item, val)
         return self.menu[item]
 
+    def device_settings(self, **kwargs):
+        self.device_prefs.update({k:v for k,v in kwargs.items() if v is not None})
+        return dict(self.device_prefs)
+
+    def user_wave(self, number):
+        return {"ok": True, "file": f"WAVE{int(number)}.TXT", "state": "ok", "points": 100}
+    def settings_page(self, page): return {"page": int(page)}
+    def settings_navigate(self, action): return {"action": action, "page": 0}
+    def cursors(self, **kwargs):
+        self.cursor_values.update(kwargs)
+        return {"ok": True, **self.cursor_values}
+    def probe_status(self, ch, rng):
+        return {"channel": 0 if str(ch).upper() == "A" else 1, "range": int(rng),
+                "enabled": False, "offset_ticks": 0, "noise_pp_adc_counts": 0}
+    def probe_action(self, action, ch, rng=None, confirmed=False):
+        if action == "zero" and confirmed is not True:
+            return {"ok": False, "error": "confirm the physically shorted input first"}
+        return {"ok": True, "action": action, "channel": ch, "range": rng,
+                "partial": False, "skipped_ranges": []}
+    def file_action(self, action, number, overwrite=False):
+        number = int(number)
+        kind = "SAVE_WAVE" if action == "LOAD_WAVE" else action
+        key = (kind, number)
+        if action == "LOAD_WAVE" and key not in self.files:
+            return {"ok": False, "error": "file does not exist", "error_code": 4}
+        if action.startswith("SAVE"):
+            if key in self.files and not overwrite:
+                return {"ok": False, "error": "file already exists", "error_code": 5}
+            self.files.add(key)
+        return {"ok": True, "action": action, "number": number, "status": "synthetic", "error_code": 0, "error_name": "OK"}
+
     def snapshot(self):
         tracks = self.read_traces()
         labels = {it: (VALUES[it][self.menu[it]] if it in VALUES
@@ -443,17 +679,19 @@ class SyntheticBackend:
     def device_screen(self):
         return None                              # no hardware to read GRAM from
 
-    def autoscale(self, ch, coupling):
+    def autoscale(self, ch, coupling=None):
         key = "A" if ch in ("A", "a", 0, "0") else "B"
         self.ypos[key] = 100
-        return {"range": "2V", "yn": 100}
+        return {"range": "2V", "yn": 100, "fill_pct": 80}
 
     def position(self, ch, val):
-        key = "A" if ch in ("A", "a", 0, "0") else "B"
+        key = "ABCD"[int(ch)] if str(ch).isdigit() else str(ch).upper()
         self.ypos[key] = int(val)
         return int(val)
 
     def trigger(self, ch, val):
+        self.trigger_source = str(ch).upper()
+        self.menu["V_T"] = int(val)
         return int(val)
 
     def autoset(self, src="A"):
@@ -473,6 +711,9 @@ class SyntheticBackend:
 
     def reboot(self):
         return {"ok": True, "msg": "RST (synthetic)"}
+
+    def diagnostic(self, action):
+        return {"ok": True, "result": "DTEST 7" if action == "dtest" else "Synthetic decoder " + action}
 
     def decode(self, proto="UART", baud="9600", src="A"):
         return {"ok": True, "baud": 9600, "bytes": list(b"hello\r\n"),
@@ -507,111 +748,154 @@ class Recorder:
       manual   -- record until stop()
       duration -- record for N seconds then stop on its own
       single   -- capture one armed frame then stop (the 'trigger-armed' shot)
-    A background thread pulls backend.read_traces() at ~the channel rate; each
-    frame stamps the live V/div + Yn so the CSV converts pixels to volts even if
-    the user changes ranges mid-record."""
+    A worker remains active when browser polling pauses. Backend frame caching lets
+    polling clients share its acquisition; session ids reject late frames after a
+    Stop/Start. History is bounded."""
+
+    MAX_FRAMES = 1000
 
     def __init__(self, backend):
         self.backend = backend
         self.lock = threading.Lock()
         self.frames = []
+        self.dropped = 0
+        self._latest = None
         self.active = False
         self.mode = None
         self.seconds = 0.0
         self.t_start = 0.0
-        self._thread = None
+        self._session = 0
 
     def start(self, mode="manual", seconds=10.0):
         with self.lock:
             if self.active:
                 return self._status_locked()
+            self._session += 1
             self.frames = []
+            self.dropped = 0
+            self._latest = None
             self.mode = mode if mode in ("manual", "duration", "single") else "manual"
             self.seconds = max(0.1, float(seconds))
             self.active = True
             self.t_start = time.monotonic()
-        # latch the current ranges/timebase so the header is right even if changed
-        self.backend.read_menu(["RNA", "RNB", "TIM"])
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
+            token = self._session
+        if hasattr(self.backend, "invalidate_frame"):
+            self.backend.invalidate_frame()
+        threading.Thread(target=self._run, args=(token,), daemon=True).start()
         return self.status()
 
-    def _run(self):
+    def _run(self, token):
         while True:
             with self.lock:
-                if not self.active:
-                    break
-                if self.mode == "duration" and \
-                        time.monotonic() - self.t_start >= self.seconds:
+                if token != self._session or not self.active:
+                    return
+                if self.mode == "duration" and time.monotonic() - self.t_start >= self.seconds:
                     self.active = False
-                    break
-            t = time.monotonic() - self.t_start
-            tracks = self.backend.read_traces()      # ~100 ms on real hardware
-            menu = getattr(self.backend, "menu", {})
-            yp = getattr(self.backend, "ypos", {"A": 100, "B": 100})
+                    return
+            frame = self.backend.read_frame()
+            self.observe(token, frame)
             with self.lock:
-                if not self.active and self.mode != "single":
-                    break
-                self.frames.append({
-                    "t": t,
-                    "CHA": tracks.get("CHA", []), "CHB": tracks.get("CHB", []),
-                    "rna": menu.get("RNA"), "rnb": menu.get("RNB"),
-                    "tim": menu.get("TIM"),
-                    "yna": yp.get("A", 100), "ynb": yp.get("B", 100),
-                })
+                if token != self._session or not self.active:
+                    return
+                if self.mode == "single":
+                    return
+            time.sleep(0.05)
+
+    def token(self):
+        with self.lock:
+            if self.active and self.mode == "duration" and time.monotonic() - self.t_start >= self.seconds:
+                self.active = False
+            return self._session if self.active else None
+
+    def observe(self, token, frame):
+        if token is None:
+            return
+        with self.lock:
+            if token != self._session or not self.active:
+                return
+            if self.mode == "duration" and time.monotonic() - self.t_start >= self.seconds:
+                self.active = False
+                return
+            menu, ypos = frame.get("menu", {}), frame.get("ypos", {})
+            if not any(frame.get("tracks", {}).get(ch) for ch in ("CHA", "CHB")):
+                self._latest = None
+                self.dropped += 1
                 if self.mode == "single":
                     self.active = False
-                    break
-            time.sleep(0.05)
+                return
+            self._latest = frame
+            self.frames.append({
+                "t": time.monotonic() - self.t_start,
+                "CHA": frame.get("tracks", {}).get("CHA", []),
+                "CHB": frame.get("tracks", {}).get("CHB", []),
+                "rna": menu.get("RNA"), "rnb": menu.get("RNB"), "tim": menu.get("TIM"),
+                "cpa": menu.get("CPA"), "cpb": menu.get("CPB"),
+                "yna": ypos.get("A"), "ynb": ypos.get("B"),
+            })
+            if len(self.frames) > self.MAX_FRAMES:
+                count = len(self.frames) - self.MAX_FRAMES
+                del self.frames[:count]
+                self.dropped += count
+            if self.mode == "single":
+                self.active = False
 
     def stop(self):
         with self.lock:
+            self._session += 1
             self.active = False
         return self.status()
 
     def _status_locked(self):
         return {"recording": self.active, "frames": len(self.frames),
                 "mode": self.mode,
+                "dropped": self.dropped,
                 "elapsed": round(time.monotonic() - self.t_start, 2) if self.t_start else 0.0}
 
     def status(self):
         with self.lock:
             return self._status_locked()
 
-    def csv(self):
-        """Render the recorded frames as CSV text. Pixels -> volts via the
-        per-frame V/div and Yn ground; time = frame start + column*sec/div/30."""
+    def latest_frame(self):
         with self.lock:
-            frames = list(self.frames)
-        out = ["# DS213 scope waveform export",
-               f"# backend,{self.backend.label}",
-               f"# mode,{self.mode}", f"# frames,{len(frames)}"]
+            return self._latest if self.active else None
+
+    def csv_rows(self):
+        """Yield CSV rows so HTTP can stream without a second full-size copy."""
+        with self.lock:
+            frames = tuple(self.frames)
+            mode = self.mode
+        yield "# DS213 scope waveform export\n"
+        yield f"# backend,{self.backend.label}\n# mode,{mode}\n# frames,{len(frames)}\n"
         if frames:
             f0 = frames[0]
-            out += [f"# timebase,{_idx_label('TIM', f0['tim']) or '?'}",
-                    f"# CHA_Vdiv,{_idx_label('RNA', f0['rna']) or '?'}",
-                    f"# CHB_Vdiv,{_idx_label('RNB', f0['rnb']) or '?'}",
-                    f"# px_per_div_x,{PX_PER_DIV_X:g}", f"# px_per_div_y,{PX_PER_DIV_Y:g}"]
-        out.append("Time(s),CHA(V),CHB(V)")
+            yield (f"# timebase,{_idx_label('TIM', f0['tim']) or '?'}\n"
+                   f"# CHA_Vdiv,{_idx_label('RNA', f0['rna']) or '?'}\n"
+                   f"# CHB_Vdiv,{_idx_label('RNB', f0['rnb']) or '?'}\n"
+                   f"# px_per_div_x,{PX_PER_DIV_X:g}\n# px_per_div_y,{PX_PER_DIV_Y:g}\n")
+        yield "Time(s),CHA(V),CHB(V)\n"
 
         def to_v(sample, yn, vpp):
             if sample is None or sample == NODATA or not (0 <= sample <= 200):
+                return ""
+            if yn is None or vpp is None:
                 return ""
             return f"{(sample - yn) * vpp:.5g}"
 
         for fr in frames:
             tl = _idx_label("TIM", fr["tim"])
-            dt = (tim_seconds(tl) / PX_PER_DIV_X) if tl else 0.0
+            dt = (tim_seconds(tl) / PX_PER_DIV_X) if tl else None
             ra, rb = _idx_label("RNA", fr["rna"]), _idx_label("RNB", fr["rnb"])
-            va = range_volts(ra) / PX_PER_DIV_Y if ra else 0.0
-            vb = range_volts(rb) / PX_PER_DIV_Y if rb else 0.0
+            va = (range_volts(ra) / PX_PER_DIV_Y) if ra else None
+            vb = (range_volts(rb) / PX_PER_DIV_Y) if rb else None
+            if fr["cpa"] is not None and va is not None: va *= (100 if fr["cpa"] >= 5 else 10 if fr["cpa"] >= 3 else 1)
+            if fr["cpb"] is not None and vb is not None: vb *= (100 if fr["cpb"] >= 5 else 10 if fr["cpb"] >= 3 else 1)
             a, b = fr["CHA"], fr["CHB"]
             for i in range(max(len(a), len(b))):
-                t = fr["t"] + i * dt
+                t = fr["t"] + i * dt if dt is not None else None
                 ca = to_v(a[i], fr["yna"], va) if i < len(a) else ""
                 cb = to_v(b[i], fr["ynb"], vb) if i < len(b) else ""
-                out.append(f"{t:.7g},{ca},{cb}")
-        return "\n".join(out) + "\n"
+                yield f"{t:.7g}" if t is not None else ""
+                yield f",{ca},{cb}\n"
 
 
 # --------------------------------------------------------------------------- #
@@ -656,8 +940,15 @@ def make_handler(backend):
                 return self._json({"backend": backend.label, **_meta()})
             if p == "/api/menu":
                 return self._json(backend.read_menu())
+            if p == "/api/device-settings":
+                return self._json(backend.device_settings())
+            if p == "/api/cursors":
+                return self._json(backend.cursors())
             if p == "/api/traces":
-                tracks = backend.read_traces()
+                frame = recorder.latest_frame() or (backend.read_frame() if hasattr(backend, "read_frame") else {
+                    "tracks": backend.read_traces(), "menu": getattr(backend, "menu", {}),
+                    "ypos": getattr(backend, "ypos", {})})
+                tracks = frame["tracks"]
                 return self._json({"tracks": tracks,
                                    "integrity": track_integrity(tracks),
                                    "conn": getattr(backend, "conn", None)})
@@ -666,19 +957,20 @@ def make_handler(backend):
             if p == "/api/record/status":
                 return self._json(recorder.status())
             if p == "/api/record/csv":
-                csv = recorder.csv()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/csv")
                 self.send_header("Content-Disposition",
                                  "attachment; filename=ds213_waveform.csv")
-                data = csv.encode()
-                self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                self.wfile.write(data)
+                for row in recorder.csv_rows():
+                    self.wfile.write(row.encode())
                 return
             if p == "/api/screenshot":
                 try:
-                    png = screenshot.render_bytes(backend.snapshot())
+                    snapshot = backend.snapshot()
+                    if snapshot is None:
+                        return self._json({"error": "device snapshot unavailable"}, 503)
+                    png = screenshot.render_bytes(snapshot)
                 except (ValueError, TimeoutError, OSError) as e:
                     return self._json({"error": str(e)}, 500)
                 return self._send(200, png, "image/png")
@@ -694,7 +986,25 @@ def make_handler(backend):
             return self._json({"error": "not found"}, 404)
 
         def do_POST(self):
-            n = int(self.headers.get("Content-Length", 0))
+            origin = self.headers.get("Origin")
+            host = self.headers.get("Host", "")
+            try:
+                target = urlsplit("http://"+host)
+                allowed = {"localhost", "127.0.0.1", "::1", str(self.server.server_address[0])}
+                if target.hostname not in allowed or target.port != self.server.server_port or target.username or target.password:
+                    return self._json({"error": "invalid local host"}, 403)
+            except ValueError:
+                return self._json({"error": "invalid local host"}, 403)
+            if origin is not None and origin not in ("http://"+host, "https://"+host):
+                return self._json({"error": "cross-origin write refused"}, 403)
+            if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+                return self._json({"error": "application/json required"}, 415)
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                if not 0 <= n <= 65536:
+                    raise ValueError()
+            except ValueError:
+                return self._json({"error": "invalid content length"}, 400)
             try:
                 req = json.loads(self.rfile.read(n) or b"{}")
             except ValueError:
@@ -707,6 +1017,12 @@ def make_handler(backend):
                 return self._json({"error": str(e)}, 500)
 
         def _dispatch(self, path, req):
+            if path == "/api/diagnostic":
+                return backend.diagnostic(req["action"])
+            if path == "/api/link":
+                if req.get("release") and recorder.status().get("recording"):
+                    return {"ok": False, "error": "stop recording before releasing USB"}
+                return backend.link(bool(req.get("release")))
             if path == "/api/set":
                 item = req["item"].upper()
                 if item not in ITEMS:
@@ -717,14 +1033,47 @@ def make_handler(backend):
                     val = [n.upper() for n in names].index(raw.upper())
                 else:
                     val = int(raw)
-                return {"item": item, "value": backend.set_item(item, val)}
+                value = backend.set_item(item, val)
+                return value if isinstance(value, dict) and value.get("error") else {
+                    "item": item, "value": value}
             if path == "/api/autoscale":
                 ch = req.get("ch", "A")
-                return {"ch": ch, **backend.autoscale(ch, req.get("coupling", "AC"))}
+                args = {"coupling": req["coupling"]} if "coupling" in req else {}
+                return {"ch": ch, **backend.autoscale(ch, **args)}
             if path == "/api/position":
-                return {"ch": req["ch"], "value": backend.position(req["ch"], int(req["value"]))}
+                value = backend.position(req["ch"], int(req["value"]))
+                return value if isinstance(value, dict) and value.get("error") else {
+                    "ch": req["ch"], "value": value}
             if path == "/api/trigger":
-                return {"ch": req["ch"], "value": backend.trigger(req["ch"], int(req["value"]))}
+                value = backend.trigger(req["ch"], int(req["value"]))
+                return value if isinstance(value, dict) and value.get("error") else {
+                    "ch": req["ch"], "value": value}
+            if path == "/api/device-settings":
+                return backend.device_settings(**{k: req[k] for k in
+                    ("backlight", "volume", "standby", "text_size", "theme", "layout") if k in req})
+            if path == "/api/user-wave":
+                return backend.user_wave(int(req["number"]))
+            if path == "/api/settings/page":
+                return backend.settings_page(req["page"])
+            if path == "/api/settings/nav":
+                return backend.settings_navigate(req["action"])
+            if path == "/api/cursors":
+                vals = {k: int(req[k]) for k in ("v1", "v2", "t1", "t2") if k in req}
+                return backend.cursors(**vals)
+            if path == "/api/probe/status":
+                return backend.probe_status(req.get("ch", "A"), req.get("range", 6))
+            if path == "/api/probe/action":
+                action = str(req.get("action", "")).lower()
+                if action == "zero" and req.get("confirmed") is not True:
+                    return {"ok": False, "error": "confirm the physically shorted input first"}
+                return backend.probe_action(action, req.get("ch", "A"), req.get("range"),
+                                            req.get("confirmed") is True)
+            if path == "/api/file":
+                action = str(req.get("action", "")).upper()
+                if action == "LOAD_WAVE" and req.get("confirmed") is not True:
+                    return {"ok": False, "error": "confirm loading a waveform file"}
+                return backend.file_action(action, int(req.get("number", 0)),
+                                           False if action.startswith("SAVE_") else req.get("overwrite") is True)
             if path == "/api/autoset":
                 return backend.autoset(req.get("src", "A"))
             if path == "/api/fw_autoset":
@@ -732,8 +1081,12 @@ def make_handler(backend):
             if path == "/api/zero":
                 return backend.zero()
             if path == "/api/calibrate":
+                if req.get("confirmed") is not True:
+                    return {"ok": False, "error": "confirm calibration first"}
                 return backend.calibrate()
             if path == "/api/reboot":
+                if req.get("confirmed") is not True:
+                    return {"ok": False, "error": "confirm reboot first"}
                 return backend.reboot()
             if path == "/api/decode":
                 return backend.decode(req.get("proto", "UART"),
@@ -759,7 +1112,7 @@ PAGE = r"""<!DOCTYPE html>
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--ink);
          font:13px/1.4 ui-monospace,Menlo,Consolas,monospace; }
-  header { display:flex; align-items:center; gap:14px; padding:9px 16px;
+  header { flex-wrap:wrap; display:flex; align-items:center; gap:14px; padding:9px 16px;
            border-bottom:1px solid var(--line); background:var(--panel);
            position:sticky; top:0; z-index:5; }
   header b { font-size:15px; letter-spacing:1px; color:#fff; }
@@ -768,9 +1121,8 @@ PAGE = r"""<!DOCTYPE html>
   #status.live { color:var(--ok); } #status.err { color:var(--err); }
   #status.busy { color:var(--warn); }
   #integrity { color:var(--dim); font-size:11px; }
-  main { display:flex; gap:16px; padding:16px; align-items:flex-start;
-         flex-wrap:wrap; }
-  #left { flex:1 1 560px; min-width:520px; }
+  main { display:grid; grid-template-columns:minmax(0,1fr) 500px; gap:16px; padding:16px; align-items:start; }
+  #left { flex:1 1 560px; min-width:0; width:100%; }
   #scopebox { background:var(--panel); border:1px solid var(--line);
               border-radius:8px; padding:12px; }
   canvas { display:block; width:100%; aspect-ratio:1440/800; background:#04060a;
@@ -798,9 +1150,9 @@ PAGE = r"""<!DOCTYPE html>
   .card .grid span b { color:var(--ink); font-weight:600; }
   .card .grid span { color:var(--dim); }
   .nosig { color:var(--dim); font-style:italic; }
-  #side { width:430px; display:grid; grid-template-columns:1fr 1fr; gap:12px;
+  #side { width:500px; max-width:100%; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px;
           align-content:start; }
-  .sect { background:var(--panel); border:1px solid var(--line);
+  .sect { min-width:0; background:var(--panel); border:1px solid var(--line);
           border-radius:8px; padding:11px 13px; }
   .sect.wide { grid-column:1 / -1; }
   .sect h3 { margin:0 0 9px; font-size:10.5px; text-transform:uppercase;
@@ -810,17 +1162,18 @@ PAGE = r"""<!DOCTYPE html>
                      background:var(--acc); opacity:.7; }
   .sect.chA h3::before { background:var(--cha); }
   .sect.chB h3::before { background:var(--chb); }
-  .sect.wide .body { display:grid; grid-template-columns:1fr 1fr; gap:0 18px; }
+  .sect.wide .body { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 18px; }
   .row { display:flex; align-items:center; justify-content:space-between;
          gap:8px; margin:6px 0; min-height:24px; }
+  .row > * { min-width:0; }
   .row > label { color:var(--dim); font-size:12px; }
   select, input[type=range] { background:#0a0e14; color:var(--ink);
          border:1px solid var(--line); border-radius:5px; }
   select { padding:3px 5px; min-width:96px; max-width:118px; cursor:pointer; }
   select:hover, input[type=range]:hover { border-color:#33404f; }
-  input[type=range] { -webkit-appearance:none; height:5px; width:108px;
+  input[type=range] { -webkit-appearance:none; height:5px; width:100px; max-width:100%;
          padding:0; accent-color:var(--acc); }
-  .sld { display:flex; align-items:center; gap:8px; }
+  .sld { min-width:0; display:flex; align-items:center; gap:8px; }
   .num { width:34px; text-align:right; color:var(--acc); font-size:12px; }
   button { background:#1b2735; color:var(--ink); border:1px solid var(--line);
            border-radius:5px; padding:5px 11px; cursor:pointer; font:inherit; }
@@ -830,9 +1183,11 @@ PAGE = r"""<!DOCTYPE html>
                    font-weight:700; letter-spacing:.5px; }
   button.primary:hover:not(:disabled) { background:#27502f; border-color:var(--ok); }
   button.full { width:100%; margin-top:4px; }
-  .btnrow { display:flex; gap:8px; margin-top:6px; }
+  .btnrow { flex-wrap:wrap; display:flex; gap:8px; margin-top:6px; }
   .btnrow button { flex:1; }
   .hint { color:var(--dim); font-size:10.5px; margin-top:9px; line-height:1.45; }
+@media(max-width:1279px){main{grid-template-columns:minmax(0,1fr)}#side{width:100%}}
+@media(max-width:640px){main{padding:8px;gap:8px}#side{grid-template-columns:1fr;width:100%}.sect.wide .body{grid-template-columns:1fr}#readout{flex-wrap:wrap}.card .grid{grid-template-columns:repeat(2,1fr)}header{position:static} .row select{min-width:65px} .card{min-width:0;flex-basis:100%} #decodehdr select{min-width:65px} }
 </style></head>
 <body>
 <header>
@@ -841,16 +1196,17 @@ PAGE = r"""<!DOCTYPE html>
   <span id="integrity" title="per-frame data validation"></span>
   <span style="flex:1"></span>
   <button id="runstop" title="run/pause acquisition (RUN: SMPL/HOLD)">⏸ pause</button>
-  <button id="auto" class="primary" title="host-side auto-detect: autoscale, pick timebase, arm trigger">⚡ Auto Set</button>
-  <button id="fwauto" title="on-device firmware AUTO SET (auto V/div + time/div + centre + trigger, runs on the scope)">⚡ FW Auto</button>
+  <button id="auto" class="primary" title="Firmware AUTO: calibrated non-clipping V/div, timebase, centre and trigger; preserves probe ratios">⚡ Auto Set</button>
+
   <button id="zero" title="zero all traces + cursors to screen centre">⦵ Zero</button>
   <button id="cal" title="zero-offset auto-calibration (~15s; leave inputs open)">cal</button>
   <button id="decode" title="headless UART decode of CH A over USB (DDEC firmware)">decode</button>
   <button id="reboot" title="warm-reboot the scope app (RST; into APP, not DFU)">reboot</button>
   <button id="shot" title="render a PNG of the device view from trace+menu data">device PNG</button>
   <button id="lcd" title="grab the TRUE LCD framebuffer over USB (~7s; needs SROW firmware)">real LCD</button>
+  <button id="link_toggle" title="release the raw USB disk so MCP or another client can use it">release USB</button>
   <label style="color:var(--dim)">rate
-    <select id="rate"><option value="150">fast</option>
+    <select id="rate"><option value="60">fast</option>
       <option value="350" selected>normal</option>
       <option value="1000">slow</option>
       <option value="0">paused</option></select></label>
@@ -858,7 +1214,8 @@ PAGE = r"""<!DOCTYPE html>
 <main>
   <div id="left">
     <div id="scopebox"><canvas id="scope" width="1440" height="800"></canvas>
-      <div id="readout"></div></div>
+      <div class="row"><label><input type="checkbox" id="fit_view"> Fit view (visual zoom)</label><span id="view_scale" class="hint">Physical scale · 1×</span></div>
+      <div class="hint">Fit view enlarges visible traces to 80% height. V/div controls and measurements always use the physical device scale.</div><div id="readout"></div></div>
     <div id="decodebox">
       <div id="decodehdr"><b>Decode</b>
         <select id="dproto" title="protocol"><option>UART</option><option>SPI</option><option>I2C</option></select>
@@ -868,23 +1225,55 @@ PAGE = r"""<!DOCTYPE html>
         <button id="donce" title="one capture">once</button>
         <span id="decodemeta"></span>
         <button id="decodeclear" title="clear">clear</button></div>
-      <pre id="decodeout"></pre></div>
+      <pre id="decodeout"></pre><div class="btnrow"><button id="diag_dtest">Decoder self-test</button><button id="diag_log">Last decode log</button><button id="diag_terminal">Terminal buffer</button></div>
+      <details id="scope_help" class="hint"><summary>Help and front-panel controls</summary>Hold Run: Auto Set. Hold Menu: Zero All. Hold Ch: decoder. Firmware calibration adjusts zero offsets; it is not a full voltage calibration. Probe ×1 / ×10 / ×100 must match the physical probe. C/D are digital inputs. Headless decode snapshots may skip stream data. Exit the front-panel decoder before USB commands. Release USB before another client connects; resume here afterward.</details></div>
   </div>
   <div id="side"></div>
 </main>
 <script>
 const X=360, Y=200, NODATA=255;
-let META=null, MENU={}, MEAS={}, polling=false, CMAP={};
+let META=null, MENU={}, MEAS={}, polling=false, CMAP={}, ACTION_BUSY=false, ACTION_VERSION=0;
+let USB_RELEASED=false, STATUS_UNTIL=0, LAST_CONN_STATE='';
 const TRIG={src:'A'};                 // active trigger source (single-channel)
-const YPOS={A:100,B:100};             // last-sent vertical positions (write-only)
+const YPOS={A:100,B:100,C:100,D:100};             // last-sent vertical positions (write-only)
 const YSLD={};                        // Y-pos slider refs, so autoscale can follow Yn
 const $ = s => document.querySelector(s);
+$('#fit_view').onchange=()=>{if(LASTTRACKS)draw(LASTTRACKS);};
+['dtest','log','terminal'].forEach(action=>$('#diag_'+action).onclick=async()=>{try{const r=await actionPost('/api/diagnostic',{action});$('#decodeout').textContent=r.error||String(typeof r.result==='object'?JSON.stringify(r.result,null,2):r.result);setStatus(r.error||'Diagnostic complete',r.error?'err':'live');}catch(e){setStatus(String(e),'err');}});
 
-async function getJSON(u){ const r=await fetch(u); return r.json(); }
-async function postJSON(u,b){ const r=await fetch(u,{method:'POST',
-  headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}); return r.json(); }
+let GUI_IO=0; window.DS213_READY=false;
+async function getJSON(u){ GUI_IO++; try{const r=await fetch(u); return await r.json();}finally{GUI_IO--;} }
+async function postJSON(u,b){ GUI_IO++; try{const r=await fetch(u,{method:'POST',
+  headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}); const j=await r.json();
+  if((!r.ok||j.ok===false) && !j.error) j.error=j.msg||'HTTP '+r.status; return j;}finally{GUI_IO--;} }
+async function actionPost(u,b){
+  if(ACTION_BUSY){ setStatus('device action already running','busy'); return {error:'device action already running'}; }
+  ACTION_BUSY=true; ACTION_VERSION++;
+  try{return await postJSON(u,b);}
+  catch(e){return {ok:false,error:String(e)};}
+  finally{ACTION_BUSY=false; ACTION_VERSION++;}
+}
 
-function setStatus(t,cls){ const s=$('#status'); s.textContent=t; s.className=cls||''; }
+function setStatus(t,cls,background=false,force=false){
+  if(background && !force && cls==='live' && Date.now()<STATUS_UNTIL)return;
+  if(!background)STATUS_UNTIL=Date.now()+6000;
+  const s=$('#status'); s.textContent=t; s.className=cls||'';
+}
+function syncLinkState(released,conn){
+  USB_RELEASED=!!released;
+  const top=$('#link_toggle'),panel=$('#link_panel');
+  if(top){top.dataset.released=USB_RELEASED?'1':'0';top.textContent=USB_RELEASED?'resume USB':'release USB';}
+  if(panel){panel.dataset.released=USB_RELEASED?'1':'0';panel.textContent=USB_RELEASED?'Resume USB link':'Release USB for another client';}
+  const reboot=$('#reboot');if(reboot)reboot.disabled=USB_RELEASED||!!(conn&&conn.state==='rebooting');
+}
+async function toggleUsbLink(){
+  const release=!USB_RELEASED,r=await actionPost('/api/link',{release});
+  if(r.error||r.ok===false){if(r.conn)syncLinkState(r.released,r.conn);setStatus(r.error||r.msg||'USB link failed','err');return;}
+  if(release)setStream(false);
+  syncLinkState(r.released??release,r.conn);
+  setStatus(release?'USB released for another client':'USB link resumed',release?'busy':'live');
+  if(!release){await refreshMenu();await loadToolState();}
+}
 
 // ---- canvas: graticule + traces + trigger/ground overlay ------------------
 // a channel is hidden on the device when its coupling is "HIDE" (CPA/CPB index 0);
@@ -895,9 +1284,18 @@ function chHidden(name){
   if(name==='CHB') return MENU['CPB']===0;
   return false;
 }
+let VIEW={gain:1,mid:100};
+const viewY=v=>100+(v-VIEW.mid)*VIEW.gain;
+const deviceY=v=>VIEW.mid+(v-100)/VIEW.gain;
 let LASTTRACKS=null;                   // last drawn frame, so trigger-drag can redraw live
 function draw(tracks){
   LASTTRACKS=tracks;
+  VIEW={gain:1,mid:100};
+  if($('#fit_view').checked){
+    const values=Object.entries(tracks||{}).filter(([n])=>!chHidden(n)).flatMap(([,a])=>(a||[]).filter(v=>v!==NODATA&&v>=0&&v<=Y));
+    if(values.length){const lo=Math.min(...values),hi=Math.max(...values);if(hi-lo>=2)VIEW={gain:Math.max(1,Math.min(20,160/(hi-lo))),mid:(lo+hi)/2};}
+  }
+  $('#view_scale').textContent=VIEW.gain>1?'Visual zoom '+VIEW.gain.toFixed(2)+'× · physical V/div unchanged':'Physical scale · 1×';
   const c=$('#scope'), g=c.getContext('2d'), W=c.width, H=c.height;
   const sx=W/X, sy=H/Y;
   g.fillStyle='#04060a'; g.fillRect(0,0,W,H);
@@ -916,7 +1314,7 @@ function draw(tracks){
     let pen=false;
     for(let x=0;x<samples.length;x++){ const yv=samples[x];
       if(yv===NODATA||yv>Y){ pen=false; continue; }
-      const px=x*sx, py=(Y-yv)*sy;        // device Y origin is bottom -> flip
+      const px=x*sx, py=(Y-viewY(yv))*sy;        // device Y origin is bottom -> flip
       if(pen) g.lineTo(px,py); else { g.moveTo(px,py); pen=true; }
     }
     g.stroke();
@@ -931,15 +1329,15 @@ function drawOverlay(g,W,H,sy){
   for(const ch of ['A','B']){
     if(chHidden('CH'+ch)) continue;     // hidden channel: no ground marker either
     const col = ch==='A'?META.track_style.CHA:META.track_style.CHB;
-    const y = (Y-YPOS[ch])*sy;          // match the flipped trace orientation
+    const y = (Y-viewY(YPOS[ch]))*sy;          // match the flipped trace orientation
     g.fillStyle=col;
     g.beginPath(); g.moveTo(0,y); g.lineTo(15,y-9); g.lineTo(15,y+9); g.closePath(); g.fill();
     g.fillStyle='#04060a'; g.fillText(ch,8,y+1);
   }
   const vt=MENU['V_T'];
   if(vt!=null){
-    const y=(Y-vt)*sy;                  // match the flipped trace orientation
-    const col=TRIG.src==='A'?META.track_style.CHA:META.track_style.CHB;
+    const y=(Y-viewY(vt))*sy;                  // match the flipped trace orientation
+    const col=META.track_style[{A:'CHA',B:'CHB',C:'TRK3',D:'TRK4'}[TRIG.src]];
     g.strokeStyle=col; g.globalAlpha=.85; g.setLineDash([10,7]); g.lineWidth=1.5;
     g.beginPath(); g.moveTo(0,y); g.lineTo(W,y); g.stroke();
     g.setLineDash([]); g.globalAlpha=1;
@@ -1021,29 +1419,57 @@ function autoscaleBtn(ch){
   const b=document.createElement('button'); b.className='full';
   b.textContent='Autoscale '+ch;
   b.onclick=async()=>{ setStatus('autoscaling '+ch+'…','busy'); b.disabled=true;
-    const r=await postJSON('/api/autoscale',{ch,coupling:'AC'});
+    const r=await actionPost('/api/autoscale',{ch});
     if(r.yn!=null){ YPOS[ch]=r.yn;                 // backend centred + reported Yn
       const sld=YSLD[ch]; if(sld){ sld.rng.value=r.yn; sld.num.textContent=r.yn; } }
-    setStatus('CH '+ch+' → '+(r.range||r.error)+(r.yn!=null?' @Y'+r.yn:''),
+    setStatus('CH '+ch+' → '+(r.range||r.error)+(r.yn!=null?' @Y'+r.yn:'')+(r.fill_pct!=null?' · '+r.fill_pct+'% physical height':''),
       r.error?'err':'live');
     b.disabled=false; refreshMenu(); };
   return b;
 }
 
-// pixel-space V_T (5..195, top=high) -> hardware Vt[] (0..255). Approximate; the
-// drawn line uses V_T directly, which is exact and read-back-able.
-const vtPixToAdc=v=>Math.max(0,Math.min(255,Math.round((200-v)*255/200)));
+function couplingParts(v){
+  v=+v; return {hide:v===0, ac:v===2||v===4||v===6, ratio:v>=5?100:v>=3?10:1};
+}
+function effectiveRange(label,ratio){
+  const m=/^([\d.]+)(mV|V)$/.exec(label||''); if(!m)return label;
+  const volts=Number(m[1])*(m[2]==='mV'?.001:1)*ratio;
+  return volts>=1000?Number((volts/1000).toPrecision(6))+'kV':volts>=1?Number(volts.toPrecision(6))+'V':Number((volts*1000).toPrecision(6))+'mV';
+}
+function syncProbeCoupling(item){
+  const v=MENU[item]; if(v==null)return; const p=couplingParts(v), ch=item==='CPA'?'A':'B';
+  const base=$('#c_'+item), ratio=$('#c_RATIO_'+ch); if(base)base.value=p.hide?0:(p.ac?2:1); if(ratio)ratio.value=p.ratio;
+  const rng=$('#c_RN'+ch), vals=(CMAP['RN'+ch]||{}).values||[];
+  if(rng) Array.from(rng.options).forEach((o,i)=>o.textContent=effectiveRange(vals[i],p.ratio));
+}
+function probeCouplingRow(ch,item,rnit){
+  const row=document.createElement('div'); row.className='row'; row.innerHTML='<label>Coupling / probe</label>';
+  const base=document.createElement('select'); base.id='c_'+item;base.style.cssText='min-width:60px;width:70px'; [['HIDE',0],['DC',1],['AC',2]].forEach(([t,v])=>{const o=document.createElement('option');o.textContent=t;o.value=v;base.appendChild(o);});
+  const ratio=document.createElement('select'); ratio.id='c_RATIO_'+ch;ratio.style.cssText='min-width:58px;width:65px'; [1,10,100].forEach(v=>{const o=document.createElement('option');o.textContent='×'+v;o.value=v;ratio.appendChild(o);});
+  const apply=async()=>{const old=MENU[item]??1, b=+base.value, r=+ratio.value; if(b===0){await sendSet(item,0);return;} const val=b===2?(r===100?6:r===10?4:2):(r===100?5:r===10?3:1); await sendSet(item,val); if(MENU[item]===null)MENU[item]=old; syncProbeCoupling(item);};
+  base.onchange=apply; ratio.onchange=apply; row.appendChild(base);row.appendChild(ratio); return row;
+}
+function probeRangeRow(ch,rnit){
+  const row=document.createElement('div'); row.className='row'; row.innerHTML='<label>V/div (input)</label>';
+  const sel=document.createElement('select'); sel.id='c_'+rnit; ((CMAP[rnit]||{}).values||[]).forEach((v,i)=>{const o=document.createElement('option');o.value=i;o.textContent=v;sel.appendChild(o);}); sel.onchange=()=>sendSet(rnit,+sel.value); row.appendChild(sel); return row;
+}
 
 // Single place to move the trigger level: keeps the on-screen line, the slider and
 // (when send=true) the device in sync. Visual-only while dragging; the device write
 // fires once on release so a drag doesn't spam the control channel.
 let TRIGSLD=null;                      // the Level slider ref, set in buildTrigger()
 function setTriggerLevel(v, send){
+  const old=MENU['V_T'];
   v=Math.max(5,Math.min(195,Math.round(v)));
   MENU['V_T']=v;
   if(TRIGSLD){ TRIGSLD.rng.value=v; TRIGSLD.num.textContent=v; }
   if(LASTTRACKS) draw(LASTTRACKS);     // live redraw of the dashed trigger line
-  if(send){ sendSet('V_T',v); postJSON('/api/trigger',{ch:TRIG.src,value:vtPixToAdc(v)}); }
+  if(send){
+    actionPost('/api/trigger',{ch:TRIG.src,value:v})
+      .then(t=>{ if(t.error){ MENU['V_T']=old; syncControl('V_T');
+          if(LASTTRACKS) draw(LASTTRACKS); setStatus('trigger write: '+t.error,'err'); } })
+      .catch(e=>{ MENU['V_T']=old; syncControl('V_T'); setStatus('trigger write: '+e,'err'); });
+  }
 }
 
 // Drag the trigger level up/down with the mouse, like a bench scope. Grab anywhere
@@ -1056,14 +1482,14 @@ function initCanvasDrag(){
   let lastSend=0;
   const evToV=e=>{ const r=c.getBoundingClientRect();
     const cy=(e.clientY-r.top)*(c.height/r.height);   // client px -> canvas px
-    return 200 - cy/(c.height/Y); };                  // canvas px -> device V (5..195)
+    return deviceY(200 - cy/(c.height/Y)); };                  // canvas px -> device V (5..195)
   c.addEventListener('mousedown',e=>{
     const v=evToV(e), vt=MENU['V_T'];
     if(vt!=null && Math.abs(v-vt)<14){ DRAGGING=true; lastSend=0; e.preventDefault();
       setTriggerLevel(v,false); }});
   window.addEventListener('mousemove',e=>{
     if(DRAGGING){
-      const v=evToV(e), now=performance.now(), send=now-lastSend>=90;  // throttle device writes
+      const v=evToV(e), now=performance.now(), send=false;  // throttle device writes
       if(send) lastSend=now;
       setTriggerLevel(v,send);                         // line follows every move; device ~11Hz
       return;
@@ -1080,7 +1506,7 @@ function buildTrigger(){
   const srow=document.createElement('div'); srow.className='row';
   const sl=document.createElement('label'); sl.textContent='Source'; srow.appendChild(sl);
   const ssel=document.createElement('select'); ssel.id='trigsrc';
-  ['A','B'].forEach(c=>{const o=document.createElement('option');
+  ['A','B','C','D'].forEach(c=>{const o=document.createElement('option');
     o.value=c;o.textContent='CH '+c;ssel.appendChild(o);});
   srow.appendChild(ssel); s.body.appendChild(srow);
 
@@ -1093,7 +1519,7 @@ function buildTrigger(){
   s.body.appendChild(lv.row);     // id/dflt: syncControl updates it; dbl-tap centres
 
   ssel.onchange=()=>{ TRIG.src=ssel.value;
-    postJSON('/api/trigger',{ch:TRIG.src,value:vtPixToAdc(MENU['V_T']??100)}); };
+    actionPost('/api/trigger',{ch:TRIG.src,value:MENU['V_T']??100}); };
 
   const h=document.createElement('div'); h.className='hint';
   h.textContent='Triggers on ONE channel. The dashed line on screen is the level; '
@@ -1102,39 +1528,107 @@ function buildTrigger(){
   return s;
 }
 
+function numberRow(id,label,value,min,max){
+  const row=document.createElement('div'); row.className='row';
+  const l=document.createElement('label'); l.textContent=label; row.appendChild(l);
+  const n=document.createElement('input'); n.type='number'; n.id=id; n.value=value;
+  n.min=min; n.max=max; n.style.cssText='width:76px;background:#0a0e14;color:var(--ink);border:1px solid var(--line);border-radius:5px;padding:3px 5px;';
+  row.appendChild(n); return row;
+}
+
+function buildDeviceTools(){
+  const s=section('Device settings','wide');
+  [['dev_backlight','Backlight',80,0,100],['dev_volume','Volume',10,0,100],['dev_standby','Standby (min)',5,0,60]].forEach(x=>s.body.appendChild(numberRow(...x)));
+  const row=document.createElement('div'); row.className='row';
+  row.innerHTML='<label>Text size</label><select id="dev_text"><option value="0">normal</option><option value="1">large</option></select>'; s.body.appendChild(row);
+  const colours=document.createElement('div'); colours.className='row';
+  colours.innerHTML='<label>Screen colours</label><select id="dev_theme" disabled><option value="classic">classic</option><option value="sunlight">sunlight</option><option value="blue-amber">blue and amber</option></select>'; s.body.appendChild(colours);
+  const layout=document.createElement('div'); layout.className='row';
+  layout.innerHTML='<label>Main screen</label><select id="dev_layout" disabled><option value="classic">classic</option><option value="bench-meter">bench meter</option><option value="full-sweep">full sweep</option><option value="channel-ledger">channel ledger</option></select>'; s.body.appendChild(layout);
+  const b=document.createElement('button'); b.id='device_apply'; b.className='full'; b.textContent='Apply device settings';
+  b.onclick=async()=>{const r=await actionPost('/api/device-settings',{backlight:+$('#dev_backlight').value,volume:+$('#dev_volume').value,standby:+$('#dev_standby').value,text_size:+$('#dev_text').value,...($('#dev_theme').disabled?{}:{theme:$('#dev_theme').value}),...($('#dev_layout').disabled?{}:{layout:$('#dev_layout').value})}); setStatus(r.error||'device settings applied',r.error?'err':'live');}; s.body.appendChild(b);
+  const hint=document.createElement('div'); hint.className='hint'; hint.textContent='PC link status is read-only. Release USB below before using MCP or another raw-disk client.'; s.appendChild(hint);
+  const rel=document.createElement('button'); rel.id='link_panel'; rel.textContent='Release USB for another client'; rel.className='full';
+  rel.onclick=toggleUsbLink; s.appendChild(rel); return s;
+}
+
+function buildProbeTools(){
+  const s=section('Probe compensation','wide');
+  s.body.appendChild((()=>{const r=document.createElement('div');const vals=(CMAP.RNA||{}).values||[];r.className='row';r.innerHTML='<label>Channel / range</label><select id="probe_ch"><option>A</option><option>B</option></select><select id="probe_range">'+vals.map((v,i)=>`<option value="${i}">${v}</option>`).join('')+'</select>';return r;})());
+  const out=document.createElement('div'); out.id='probe_status'; out.className='hint'; out.textContent='No probe status read yet.'; s.appendChild(out);
+  const row=document.createElement('div'); row.className='btnrow';
+  [['probe_read','Status'],['probe_on','Enable'],['probe_off','Disable'],['probe_reset','Reset']].forEach(([id,text])=>{const b=document.createElement('button');b.id=id;b.textContent=text;row.appendChild(b);}); s.body.appendChild(row);
+  const zero=document.createElement('button'); zero.id='probe_zero'; zero.textContent='Zero (input must be shorted)'; zero.className='full'; s.body.appendChild(zero);
+  const read=async()=>{const r=await actionPost('/api/probe/status',{ch:$('#probe_ch').value,range:+$('#probe_range').value}); if(r.error){out.textContent=r.error;return;} out.textContent=`${r.enabled?'enabled':'disabled'} · offset ${r.offset_ticks} DAC ticks · noise ${r.noise_pp_adc_counts} ADC counts p-p`;};
+  const writeProbe=async action=>{if(action==='reset'&&!confirm('Reset probe compensation for this channel?'))return;const r=await actionPost('/api/probe/action',{action,ch:$('#probe_ch').value});if(r.error){setStatus('probe '+action+': '+r.error,'err');return;}setStatus('probe '+action+' applied','live');await read();};
+  s.querySelector('#probe_read').onclick=read; s.querySelector('#probe_on').onclick=()=>writeProbe('on'); s.querySelector('#probe_off').onclick=()=>writeProbe('off'); s.querySelector('#probe_reset').onclick=()=>writeProbe('reset');
+  zero.onclick=async()=>{if(!confirm('Physically short the selected input first. Continue?'))return;const r=await actionPost('/api/probe/action',{action:'zero',ch:$('#probe_ch').value,confirmed:true});setStatus(r.error||('probe zero '+(r.partial?'partial; skipped '+(r.skipped_ranges||[]).join(', '):'complete')),r.error?'err':(r.partial?'busy':'live'));if(!r.error)read();};
+  const h=document.createElement('div');h.className='hint';h.textContent='Zero is one channel at a time and may take up to 20 s. Partial results list skipped ranges; never use with an attached signal.';s.appendChild(h);return s;
+}
+
+function buildCursorTools(){
+  const s=section('Cursors & settings','wide');
+  ['v1','v2','t1','t2'].forEach((id,i)=>s.body.appendChild(numberRow('cursor_'+id,id.toUpperCase(),i<2?(i?87:112):(i===2?90:120),i<2?2:2,i<2?198:358)));
+  const b=document.createElement('button');b.id='cursor_apply';b.textContent='Apply cursors';b.className='full';b.onclick=async()=>{const r=await actionPost('/api/cursors',{v1:+$('#cursor_v1').value,v2:+$('#cursor_v2').value,t1:+$('#cursor_t1').value,t2:+$('#cursor_t2').value});setStatus(r.error||'cursors applied',r.error?'err':'live');};s.body.appendChild(b);
+  const p=document.createElement('div');p.className='row';p.innerHTML='<label>Settings page</label><select id="settings_page">'+['Scope','Home','Channels','Math','Generator','Tools','Device','Help','Probe','Quick shelf'].map((x,i)=>`<option value="${i}">${i} · ${x}</option>`).join('')+'</select>';s.body.appendChild(p); const pb=document.createElement('button');pb.id='settings_page_apply';pb.textContent='Open page';pb.onclick=async()=>{const r=await actionPost('/api/settings/page',{page:+$('#settings_page').value});setStatus(r.error||'settings page '+r.page,r.error?'err':'live');};s.body.appendChild(pb);
+  const nav=document.createElement('div');nav.className='btnrow';['UP','DOWN','SELECT','BACK','PLUS','MINUS'].forEach(a=>{const b=document.createElement('button');b.id='settings_nav_'+a.toLowerCase();b.textContent=a;b.onclick=async()=>{const r=await actionPost('/api/settings/nav',{action:a});setStatus(r.error||'settings '+a,r.error?'err':'live');};nav.appendChild(b);});s.body.appendChild(nav);return s;
+}
+
+function buildFileTools(){
+  const s=section('File tools','wide');
+  const row=document.createElement('div'); row.className='row';
+  row.innerHTML='<label>File number</label><input id="file_number" type="number" min="0" max="999" value="0" style="width:76px;background:#0a0e14;color:var(--ink);border:1px solid var(--line);border-radius:5px;padding:3px 5px;">'; s.body.appendChild(row);
+  const b=document.createElement('div'); b.className='btnrow';
+  [['SAVE_WAVE','Save wave'],['SAVE_BUFFER','Save buffer'],['SAVE_CSV','Save CSV'],['LOAD_WAVE','Load wave']].forEach(([a,t])=>{const x=document.createElement('button');x.textContent=t;x.id='file_'+a.toLowerCase();x.onclick=async()=>{if(a==='LOAD_WAVE'&&!confirm('Load this waveform into the scope?'))return;const r=await actionPost('/api/file',{action:a,number:+$('#file_number').value,confirmed:a==='LOAD_WAVE'});const failed=r.error||r.ok===false||r.status==='error';setStatus(failed?(r.error||r.error_name||'File operation failed'):((r.status||'ok')+' '+a+' '+r.number),failed?'err':'live');};b.appendChild(x);}); s.body.appendChild(b);
+  const h=document.createElement('div');h.className='hint';h.textContent='Choose an unused number for saves; overwrite is never offered. Loading replaces the current waveform.';s.appendChild(h); return s;
+}
+
 function buildSide(){
   const side=$('#side');
   CMAP={}; META.controls.forEach(c=>CMAP[c.id]=c);
 
   const chA=section('Channel A','chA');
-  chA.body.appendChild(menuRow('CPA')); chA.body.appendChild(menuRow('RNA'));
+  chA.body.appendChild(probeCouplingRow('A','CPA','RNA')); chA.body.appendChild(probeRangeRow('A','RNA'));
   YSLD.A=sliderRow('Y pos',5,195,YPOS.A,
-    v=>YPOS.A=v, v=>{YPOS.A=v; postJSON('/api/position',{ch:'A',value:v});},
+    v=>{}, async v=>{ const r=await actionPost('/api/position',{ch:'A',value:v});
+      if(r.error){setStatus('CH A position: '+r.error,'err');
+        YSLD.A.rng.value=YPOS.A;YSLD.A.num.textContent=YPOS.A;return;}
+      YPOS.A=r.value; YSLD.A.rng.value=r.value; YSLD.A.num.textContent=r.value; },
     {id:'c_YN_A',dflt:100});
   chA.body.appendChild(YSLD.A.row);
   chA.body.appendChild(autoscaleBtn('A'));
 
   const chB=section('Channel B','chB');
-  chB.body.appendChild(menuRow('CPB')); chB.body.appendChild(menuRow('RNB'));
+  chB.body.appendChild(probeCouplingRow('B','CPB','RNB')); chB.body.appendChild(probeRangeRow('B','RNB'));
   YSLD.B=sliderRow('Y pos',5,195,YPOS.B,
-    v=>YPOS.B=v, v=>{YPOS.B=v; postJSON('/api/position',{ch:'B',value:v});},
+    v=>{}, async v=>{ const r=await actionPost('/api/position',{ch:'B',value:v});
+      if(r.error){setStatus('CH B position: '+r.error,'err');
+        YSLD.B.rng.value=YPOS.B;YSLD.B.num.textContent=YPOS.B;return;}
+      YPOS.B=r.value; YSLD.B.rng.value=r.value; YSLD.B.num.textContent=r.value; },
     {id:'c_YN_B',dflt:100});
   chB.body.appendChild(YSLD.B.row);
   chB.body.appendChild(autoscaleBtn('B'));
 
+  const advanced=section('Advanced controls','wide');
+  ['XNP','T_0'].forEach(id=>advanced.body.appendChild(menuRow(id)));
+  const battery=document.createElement('div'); battery.id='battery'; battery.className='hint'; advanced.appendChild(battery);
   const acq=section('Acquire');
   ['TIM','TRG','SYN','RUN'].forEach(id=>acq.body.appendChild(menuRow(id)));
 
   const gen=section('Generator');
   ['OUT','FRQ'].forEach(id=>gen.body.appendChild(menuRow(id)));
+  gen.body.appendChild(numberRow('wave_number','WAVE file 0-9',0,0,9));
+  const load=document.createElement('button'); load.id='wave_load'; load.className='full'; load.textContent='Load WAVE file';
+  load.onclick=async()=>{const r=await actionPost('/api/user-wave',{number:+$('#wave_number').value}); setStatus(r.error||(r.file+': '+r.points+' points. Set OUT to USER to play it'),r.error?'err':'live');}; gen.body.appendChild(load);
 
   const trk=section('Tracks');
+  ['C','D'].forEach(ch=>{YPOS[ch]=100;YSLD[ch]=sliderRow(ch+' Y pos',5,195,100,null,async value=>{const r=await actionPost('/api/position',{ch,value});if(r.error)setStatus(r.error,'err');await refreshMenu();},{id:'c_YN_'+ch,dflt:100});trk.body.appendChild(YSLD[ch].row);});
   ['T3S','T4S'].forEach(id=>trk.body.appendChild(menuRow(id)));
 
   const met=section('Meters','wide');
   ['VM1','VM2','TM1','TM2'].forEach(id=>met.body.appendChild(menuRow(id)));
 
-  [chA,chB,acq,buildTrigger(),gen,trk,met,buildRecorder()].forEach(s=>side.appendChild(s));
+  [chA,chB,acq,buildTrigger(),gen,trk,met,advanced,buildDeviceTools(),buildProbeTools(),buildCursorTools(),buildFileTools(),buildRecorder()].forEach(s=>side.appendChild(s));
 }
 
 // ---- waveform recorder (CSV) ----------------------------------------------
@@ -1174,6 +1668,7 @@ function recUI(r){
   $('#rec_start').disabled=act; $('#rec_stop').disabled=!act;
   $('#rec_status').textContent=(act?'● recording':'stopped')
     +` — ${r.frames||0} frame(s)`+(r.mode?' ['+r.mode+']':'')
+    +(r.dropped?` · ${r.dropped} oldest frame(s) dropped at history limit`:'')
     +(act&&r.elapsed?` ${r.elapsed}s`:'');
 }
 async function recStart(){
@@ -1189,27 +1684,51 @@ function recSave(){ const a=document.createElement('a');
   a.href='/api/record/csv'; a.download='ds213_waveform.csv'; a.click(); }
 
 async function sendSet(item,value){
-  const r=await postJSON('/api/set',{item,value});
-  if(r.error){ setStatus('set '+item+': '+r.error,'err'); return; }
+  const r=await actionPost('/api/set',{item,value});
+  if(r.error){ setStatus('set '+item+': '+r.error,'err'); syncControl(item); return; }
   MENU[item]=r.value; syncControl(item);            // reflect clamp
 }
 
 function syncControl(id){
   const v=MENU[id]; if(v==null) return;
+  if(id==='CPA'||id==='CPB'){ syncProbeCoupling(id); return; }
   const el=$('#c_'+id); if(!el) return;
   if(el.tagName==='SELECT'){ el.value=v; return; }
   el.value=v; const n=$('#n_'+id); if(n) n.textContent=v;
 }
 
 async function refreshMenu(){
-  const m=await getJSON('/api/menu');
+  const version=ACTION_VERSION;
+  let m;try{m=await getJSON('/api/menu');}catch(e){setStatus('menu read: '+e,'err');return;}
+  if(ACTION_BUSY||version!==ACTION_VERSION)return;
+  if(m.conn)syncLinkState(m.released??m.conn.state==='released',m.conn);
   // Don't let a device read clobber an in-progress trigger drag: the device's V_T
   // hasn't caught up to the dragged value yet, so keeping the device value would
   // snap the line back and make the drag look one step behind.
   if(DRAGGING && MENU['V_T']!=null) m['V_T']=MENU['V_T'];
   MENU=m;
+  if(m.trigger_source){TRIG.src=m.trigger_source;$('#trigsrc').value=TRIG.src;}
+  ['C','D'].forEach(ch=>{if(m['YN_'+ch]!=null){YPOS[ch]=m['YN_'+ch];if(YSLD[ch]){YSLD[ch].rng.value=YPOS[ch];YSLD[ch].num.textContent=YPOS[ch];}}});
+  if(m.YN_A!=null) YPOS.A=m.YN_A;
+  if(m.YN_B!=null) YPOS.B=m.YN_B;
+  if(m.YN_A!=null && YSLD.A){ YSLD.A.rng.value=m.YN_A; YSLD.A.num.textContent=m.YN_A; }
+  if(m.YN_B!=null && YSLD.B){ YSLD.B.rng.value=m.YN_B; YSLD.B.num.textContent=m.YN_B; }
   Object.keys(CMAP).forEach(syncControl);
+  if($('#battery'))$('#battery').textContent='Battery indicator: '+(m.BTY??'unavailable');
   updateRunStop();                  // keep the Run/Stop button in sync with device RUN
+}
+async function loadToolState(){
+  try{
+    const d=await getJSON('/api/device-settings');
+    if(d.backlight!=null)$('#dev_backlight').value=d.backlight;
+    if(d.volume!=null)$('#dev_volume').value=d.volume;
+    if(d.standby!=null)$('#dev_standby').value=d.standby;
+    if(d.text_size!=null)$('#dev_text').value=d.text_size;
+    if(d.theme){$('#dev_theme').value=d.theme;$('#dev_theme').disabled=false;}
+    if(d.layout){$('#dev_layout').value=d.layout;$('#dev_layout').disabled=false;}
+    const c=await getJSON('/api/cursors');
+    ['v1','v2','t1','t2'].forEach(k=>{if(c[k]!=null)$('#cursor_'+k).value=c[k];});
+  }catch(e){ setStatus('device settings read: '+e,'err'); }
 }
 
 // ---- live loop ------------------------------------------------------------
@@ -1223,30 +1742,38 @@ function drawIntegrity(integ){
 
 let measTick=0;
 async function tick(){
+  const frameStart=performance.now();
+  if(ACTION_BUSY){ schedule(); return; }
   if(polling){ schedule(); return; }
   const period=parseInt($('#rate').value);
   if(period===0){ schedule(); return; }
   polling=true;
   try{
     const t=await getJSON('/api/traces'); draw(t.tracks); drawIntegrity(t.integrity);
-    const c=t.conn;
+    const c=t.conn,connectionChanged=!!c&&c.state!==LAST_CONN_STATE;
+    if(c)LAST_CONN_STATE=c.state;
+    if(c)syncLinkState(c.state==='released',c);
     if(c && c.state==='rebooting'){
-      setStatus('↻ device rebooting — reconnecting…','busy');
+      setStatus('↻ device rebooting — reconnecting…','busy',true,connectionChanged);
+    } else if(c && c.state==='released'){
+      setStatus('USB released — MCP may use the device','busy',true,connectionChanged);
     } else if(c && c.state==='disconnected'){
-      setStatus('⚠ device disconnected — searching…','err');
+      setStatus('⚠ device disconnected — searching…','err',true,connectionChanged);
+    } else if(c && c.state==='live' && c.msg){
+      setStatus(c.msg,'busy',true,true);
     } else {
       if(measTick++ % 3===0){ const m=await getJSON('/api/meas'); MEAS=m.meas; drawReadout(); }
-      setStatus(c && c.state==='synthetic' ? '● synthetic' : '● live','live');
+      setStatus(c && c.state==='synthetic' ? '● synthetic' : '● live','live',true,connectionChanged);
     }
   }catch(e){ setStatus('error: '+e,'err'); }
-  finally{ polling=false; schedule(); }
+  finally{ polling=false; schedule(Math.max(0,period-(performance.now()-frameStart))); }
 }
 
 async function autoSet(){
   const btn=$('#auto'); const old=btn.textContent;
   btn.disabled=true; btn.textContent='detecting…'; setStatus('auto-detecting…','busy');
   try{
-    const r=await postJSON('/api/autoset',{src:TRIG.src});
+    const r=await actionPost('/api/autoset',{src:TRIG.src});
     if(r.ok===false){ setStatus('auto: '+(r.msg||'no signal'),'err'); }
     else {
       if(r.ch){ TRIG.src=r.ch; const ss=$('#trigsrc'); if(ss) ss.value=r.ch; }
@@ -1278,19 +1805,19 @@ async function fwAction(btn, endpoint, busy, body){
   const old=btn.textContent; btn.disabled=true; btn.textContent=busy;
   setStatus(busy,'busy');
   try{
-    const r=await postJSON(endpoint, body||{});
-    if(r.ok===false){ setStatus((r.msg||r.error||'failed'),'err'); }
-    else { setStatus(r.msg||r.ascii||r.text||'ok','live'); }
+    const r=await actionPost(endpoint, body||{});
+    if(r.ok===false||r.error){ setStatus((r.msg||r.error||'failed'),'err'); }
+    else { setStatus(r.msg||r.ascii||r.text||'ok',r.partial?'busy':'live'); }
     await refreshMenu();
     try{ const m=await getJSON('/api/meas'); MEAS=m.meas; drawReadout(); }catch(e){}
     return r;
   }catch(e){ setStatus('error: '+e,'err'); }
   finally{ btn.disabled=false; btn.textContent=old; }
 }
-const fwAutoSet = ()=>fwAction($('#fwauto'),'/api/fw_autoset','FW auto…');
+
 const fwZero    = ()=>fwAction($('#zero'),'/api/zero','zeroing…');
-const fwCal     = ()=>fwAction($('#cal'),'/api/calibrate','calibrating ~15s…');
-const fwReboot  = ()=>fwAction($('#reboot'),'/api/reboot','rebooting…');
+const fwCal = ()=>{if(confirm('Run zero-offset calibration? Leave inputs open or grounded.'))return fwAction($('#cal'),'/api/calibrate','calibrating ~15s…',{confirmed:true});};
+const fwReboot = ()=>{if(confirm('Reboot the DS213 scope app?'))return fwAction($('#reboot'),'/api/reboot','rebooting…',{confirmed:true});};
 // ---- protocol decode: single capture + continuous stream ------------------
 let DSTREAM=false, DSTIMER=null, DEMPTY=0;
 function dparams(){ return {proto:$('#dproto').value, baud:$('#dbaud').value, src:$('#dsrc').value}; }
@@ -1310,7 +1837,7 @@ async function decodeOnce(announce){
   const p=dparams();
   let r; try{ r=await postJSON('/api/decode',{proto:p.proto,baud:p.baud,src:p.src}); }
   catch(e){ if(announce) setStatus('decode error: '+e,'err'); return null; }
-  if(!r || r.ok===false){ if(announce) setStatus('decode: '+((r&&(r.msg||r.error))||'failed'),'err'); return r; }
+  if(!r || r.error || r.ok===false){ if(announce) setStatus('decode: '+((r&&(r.msg||r.error))||'failed'),'err'); return r; }
   appendDecode(r,p);
   if(announce) setStatus('decode '+p.proto+': '+((r.bytes||[]).length?(r.ascii||''):'(idle window — try stream)'),'live');
   return r;
@@ -1338,20 +1865,23 @@ function updateRunStop(){
 }
 async function toggleRunStop(){
   const nv = MENU['RUN']===1 ? 0 : 1;         // SMPL<->HOLD
-  MENU['RUN']=nv; updateRunStop();
-  await postJSON('/api/set',{item:'RUN',value:nv});
+  const old=MENU['RUN'];
+  const r=await actionPost('/api/set',{item:'RUN',value:nv});
+  if(r.error){ MENU['RUN']=old; updateRunStop(); setStatus('run/hold: '+r.error,'err'); return; }
+  MENU['RUN']=r.value; syncControl('RUN'); updateRunStop();
   setStatus(nv?'running':'paused (HOLD)', nv?'live':'busy');
 }
 let timer=null;
-function schedule(){ clearTimeout(timer);
-  const p=parseInt($('#rate').value)||500; timer=setTimeout(tick,p); }
+function schedule(delay){ clearTimeout(timer);
+  const p=parseInt($('#rate').value)||500;
+  timer=setTimeout(tick, delay==null?p:delay); }
 
 async function init(){
   META=await getJSON('/api/meta');
   $('#backend').textContent=META.backend;
   buildSide();
   $('#auto').onclick=autoSet;
-  $('#fwauto').onclick=fwAutoSet;
+
   $('#zero').onclick=fwZero;
   $('#cal').onclick=fwCal;
   $('#decode').onclick=fwDecode;
@@ -1363,8 +1893,12 @@ async function init(){
   $('#dstream').onclick=()=>setStream(!DSTREAM);
   $('#dsrc').value='A';
   $('#runstop').onclick=toggleRunStop;
+  $('#link_toggle').onclick=toggleUsbLink;
   initCanvasDrag();                 // mouse-drag the trigger level on the canvas
   await refreshMenu();
+  await loadToolState();
+  if($('#probe_read')) await $('#probe_read').onclick();
+  window.DS213_READY=true;
   updateRunStop();
   drawReadout();
   tick();

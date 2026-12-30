@@ -2,6 +2,11 @@
   DS213_APP Sys.c                                                Author : bure
 *******************************************************************************/
 #include "Sys.h"
+#include "Probe.h"
+#include "UserFiles.h"
+#include "UserDisk.h"
+#include "GenX.h"
+#include "GenMath.h"
 #include "DS213Bios.h"
 
 void SysInt(void);
@@ -58,14 +63,19 @@ uc16 WF100[][100] = {{0x7FF, 0x87F, 0x8FF, 0x97E, 0x9FC, 0xA77, 0xAF0, 0xB66,
 
 u8   DiskBuf[MAX_SEC_SIZE+4+32+28]; // USB ���̹���������
 u8   Flashing, PwrDownEn = 1;
+volatile u8 FpgaSpiFault;
+static volatile u32 gSysMs;
+u32 SysMillis(void) { return gSysMs; }
+u16  UserWave[WAVE_LEN];            // project: OUT = User, loaded from WAVEn.TXT
 vu16 Dly_mS, Delay_Cnt, Sec_Cnt, BeepCnt, PD_Cnt = 300;// = LED_PWM_MAX;
 u16  Fps, FpsCnt, nKeySt;
-u16  WfBuf[100];                    // ����������ݻ�����
+u16  WfBuf[GM_BUF];                   // ����������ݻ�����
 u8   GenDuty = 50;                  // project: square/pulse duty %, 1..99
 static u8  gSwpIdx;                 // project: sweep current FRQ-table index
 static u16 gSwpCnt;                 // project: sweep tick divider counter
 static u32 gPrng = 0x2545F491;      // project: noise PRNG state (xorshift32)
-u16  KeyAct = 0, Vsum = 3600*8;
+volatile u16 KeyAct = 0;
+u16  Vsum = 3600*8;
 vu8  LongKey = 0;                   // project: 0=none, 1..4 = key that long-pressed
 
 /*******************************************************************************
@@ -73,10 +83,17 @@ vu8  LongKey = 0;                   // project: 0=none, 1..4 = key that long-pre
 *******************************************************************************/
 void DiskReset()
 {
-  Hw.pDevInit(USB_SCI);
+  /* project: hold both USB lines low, as DfuEntry.c does, or the PC never notices */
+  u32 crh = GPIOA->CRH;
+  NVIC_DisableIRQ(USB_LP_CAN1_RX0_IRQn);
+  PowerOff();
+  GPIOA->BRR = 0x1800;
+  GPIOA->CRH = (crh & ~0x000FF000u) | 0x00022000u;
   Delay_mS(500);
+  GPIOA->CRH = crh;
   Hw.pDevInit(USB_DEV);
   USB_Init();
+  NVIC_EnableIRQ(USB_LP_CAN1_RX0_IRQn);
 }
 /*******************************************************************************
   Description : ���� USB �˿�����                 NewState = ENABLE / DISABLE
@@ -93,11 +110,36 @@ void USB_DiskLink(u8 NewState)
     USB_Init();                          // USB Device Power On Init
   }
 }
+/* project: the scope font uses these codes for its own symbols (battery, slopes,
+   half spaces). Text from a serial line needs the real characters. */
+static const struct { u8 ch; u16 col[8]; } TEXT_GLYPH[] = {
+  {'!', {0x000, 0x000, 0x000, 0x17F, 0x000, 0x000, 0x000, 0x000}},
+  {'"', {0x000, 0x000, 0x007, 0x000, 0x000, 0x007, 0x000, 0x000}},
+  {'#', {0x000, 0x048, 0x1FE, 0x048, 0x048, 0x1FE, 0x048, 0x000}},
+  {'$', {0x000, 0x08C, 0x112, 0x3FF, 0x112, 0x122, 0x0C4, 0x000}},
+  {'\'', {0x000, 0x000, 0x000, 0x007, 0x000, 0x000, 0x000, 0x000}},
+  {',', {0x000, 0x000, 0x000, 0x580, 0x380, 0x000, 0x000, 0x000}},
+  {';', {0x000, 0x000, 0x000, 0x598, 0x398, 0x000, 0x000, 0x000}},
+  {'[', {0x000, 0x000, 0x1FF, 0x101, 0x101, 0x101, 0x000, 0x000}},
+  {'\\', {0x000, 0x003, 0x00C, 0x030, 0x0C0, 0x100, 0x000, 0x000}},
+  {']', {0x000, 0x000, 0x101, 0x101, 0x101, 0x1FF, 0x000, 0x000}},
+  {'^', {0x000, 0x004, 0x002, 0x001, 0x002, 0x004, 0x000, 0x000}},
+  {'`', {0x000, 0x000, 0x001, 0x002, 0x004, 0x000, 0x000, 0x000}},
+  {'{', {0x000, 0x000, 0x010, 0x0EE, 0x101, 0x101, 0x000, 0x000}},
+  {'}', {0x000, 0x000, 0x101, 0x101, 0x0EE, 0x010, 0x000, 0x000}},
+  {'~', {0x000, 0x030, 0x008, 0x008, 0x010, 0x020, 0x020, 0x018}},
+};
+static uc16 *TextGlyph(u8 ch)
+{
+  for(u32 i = 0; i < sizeof TEXT_GLYPH/sizeof TEXT_GLYPH[0]; i++) if(TEXT_GLYPH[i].ch == ch) return TEXT_GLYPH[i].col;
+  return 0;
+}
 /*******************************************************************************
  ϵͳ�жϴ���
 *******************************************************************************/
 void SysInt(void)
 {
+  gSysMs++;
   static u16 LastEnc, LastSt, Cnt_20mS, CursorCnt, Cnt_mS, LED_Dir, LED_Pwm;
   if (Dly_mS != 0) Dly_mS--;
   Cnt_mS++;
@@ -107,10 +149,10 @@ void SysInt(void)
     u16 EncActP = EncdInp & ~LastEnc;                    // ����������������
     u16 EncActN = ~EncdInp & LastEnc;                    // ���������븺����
     LastEnc = EncdInp;
-    if(EncActN & ENC1a) KeyAct = (EncdInp & ENC1b) ? ENCD_1p : ENCD_1n;
-    if(EncActN & ENC2a) KeyAct = (EncdInp & ENC2b) ? ENCD_2n : ENCD_2p;
-    if(EncActP & ENC1b) KeyAct = (EncdInp & ENC1a) ? ENCD_1p : ENCD_1n;
-    if(EncActP & ENC2b) KeyAct = (EncdInp & ENC2a) ? ENCD_2n : ENCD_2p;
+    if(EncActN & ENC1a) KeyAct |= (EncdInp & ENC1b) ? ENCD_1p : ENCD_1n;
+    if(EncActN & ENC2a) KeyAct |= (EncdInp & ENC2b) ? ENCD_2n : ENCD_2p;
+    if(EncActP & ENC1b) KeyAct |= (EncdInp & ENC1a) ? ENCD_1p : ENCD_1n;
+    if(EncActP & ENC2b) KeyAct |= (EncdInp & ENC2a) ? ENCD_2n : ENCD_2p;
     if(BeepCnt > 1) BeepCnt -= 2;
     else            *Hw.pBuz_Dev &= ~ENABLE;             // �رշ�����
     if(Cnt_mS % 20 == 0){                                // 20mS ����
@@ -166,9 +208,44 @@ void SysInt(void)
 
 *******************************************************************************/
 void DispStr(u16 x, u16 y, u16 Color, u8 Mode, u8 *Str)
-{ 
-  LCD_WrBlock(x, y, 399, y+13);
-  Hw.pDispStr8x14(Color, BLK, Mode, (u32)&Str[0]);
+{
+  if(!TextSize){
+    if(y+13 >= 240 || x >= 400) return;
+    while(*Str && x+7 < 400){
+      uc16 *own = TextGlyph(*Str);
+      if(own){
+        LCD_WrBlock(x, y, x+7, y+13);
+        for(u32 sx = 0; sx < 8; sx++) for(u32 sy = 0; sy < 14; sy++)
+          WrPxl((sy > 1 && sy < 13 && (own[sx] & (1u << (12-sy)))) == !Mode ? Color : BLK);
+        x += 8, Str++;
+      } else {
+        u8 run[52], n = 0;                       // the rest in one go, by the BIOS
+        while(n < 51 && *Str && !TextGlyph(*Str)) run[n++] = *Str++;
+        run[n] = 0;
+        LCD_WrBlock(x, y, 399, y+13);
+        Hw.pDispStr8x14(Color, BLK, Mode, (u32)run);
+        x += 8*n;
+      }
+    }
+  } else {
+    u16 fg = Mode ? BLK : Color, bg = Mode ? Color : BLK;
+    extern uc16 FONT_8x11[];
+    if(y+16 >= 240) return;
+    while(*Str && x+9 < 400){
+      uc16 *own = TextGlyph(*Str);
+      LCD_WrBlock(x, y, (u16)(x+9), (u16)(y+16));
+      for(u32 sx=0;sx<10;sx++){
+        // Match the scope's known bottom-origin glyphs, independent of BIOS revision.
+        u8 ch = *Str > 0x7e ? '?' : *Str;
+        u16 bits = own ? own[sx*8/10] : ch < 0x22 ? 0 : FONT_8x11[(ch-0x22)*8+sx*8/10];
+        for(u32 sy=0;sy<17;sy++){
+          u32 srcy=sy*11/17;
+          WrPxl((bits & (1u << (10-srcy))) ? fg : bg);
+        }
+      }
+      x=(u16)(x+10); Str++;
+    }
+  }
 }
 /*******************************************************************************
  Font_8x14
@@ -244,21 +321,30 @@ void TrackClr(void)
 /*******************************************************************************
  
 *******************************************************************************/
+static u8 SpiWait(SPI_TypeDef *SpiX, u16 Flag)
+{
+  u32 start = gSysMs, spins = 0;
+  while(!(SpiX->SR & Flag))
+    if((u32)(gSysMs - start) >= 3 || ++spins >= 1000000) return 0;
+  return 1;
+}
+
 u8  FPGA_DataWr(u8 Dev, u8 Cmd, u16 Data)
 {
   SPI_TypeDef* SpiX = (SPI_TypeDef*)Hw.Fpga_Spi;
   vu8* nSS = (Dev == 0) ? Hw.pOut_nSS0 : Hw.pOut_nSS1;
+  FpgaSpiFault = 0;
   *nSS = 0;
   SpiX->DR = (u8)Cmd;                      // �������� Cmd
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   Cmd = SpiX->DR;                          // �������� Info
-  while(!(SpiX->SR & SPI_I2S_FLAG_TXE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_TXE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   SpiX->DR = (u8)Data;                     // �������� DataL
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   Cmd |= (SpiX->DR)<< 16;                  // �������� Dummy
-  while(!(SpiX->SR & SPI_I2S_FLAG_TXE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_TXE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   SpiX->DR = Data >> 8;                    // �������� DataH
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   Cmd |= (SpiX->DR)<< 16;                  // �������� Dummy
   *nSS = 1;
   return Cmd;
@@ -270,13 +356,14 @@ u8  FPGA_ByteWr(u8 Dev, u8 Cmd, u8 Byte)
 {
   SPI_TypeDef* SpiX = (SPI_TypeDef*)Hw.Fpga_Spi;
   vu8* nSS = (Dev == 0) ? Hw.pOut_nSS0 : Hw.pOut_nSS1;
+  FpgaSpiFault = 0;
   *nSS = 0;
   SpiX->DR = (u8)Cmd;                      // �������� Cmd
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   Cmd = SpiX->DR;                          // �������� Info
-  while(!(SpiX->SR & SPI_I2S_FLAG_TXE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_TXE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   SpiX->DR = Byte;                         // �������� Byte
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   Cmd |= (SpiX->DR)<< 16;                  // �������� Dummy
   *nSS = 1;
   return Cmd;
@@ -288,9 +375,10 @@ u8  FPGA_CtrlRW(u8 Dev, u8 Cmd)
 {
   SPI_TypeDef* SpiX = (SPI_TypeDef*)Hw.Fpga_Spi;
   vu8* nSS = (Dev == 0) ? Hw.pOut_nSS0 : Hw.pOut_nSS1;
+  FpgaSpiFault = 0;
   *nSS = 0;
   SpiX->DR = Cmd;                          // �������� Cmd
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   u8 Info = SpiX->DR;                      // �������� Info
   *nSS = 1;
   return Info;
@@ -302,13 +390,14 @@ u16 FPGA_SmplRd(u8 Dev)
 {
   SPI_TypeDef* SpiX = (SPI_TypeDef*)Hw.Fpga_Spi;
   vu8* nSS = (Dev == 0) ? Hw.pOut_nSS0 : Hw.pOut_nSS1;
+  FpgaSpiFault = 0;
   *nSS = 0;
   SpiX->DR = SMPL_RD;                      // �������� Cmd
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   u16 Data = (u8)(SpiX->DR) ;              // �������� Info
-  while(!(SpiX->SR & SPI_I2S_FLAG_TXE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_TXE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   SpiX->DR = 0;                            // �������� Dummy
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   Data |= (u8)(SpiX->DR) << 8;             // �������� Data
   *nSS = 1;
   return Data;
@@ -320,13 +409,14 @@ u8 FPGA_ByteRd(u8 Dev, u8 Cmd)
 {
   SPI_TypeDef* SpiX = (SPI_TypeDef*)Hw.Fpga_Spi;
   vu8* nSS = (Dev == 0) ? Hw.pOut_nSS0 : Hw.pOut_nSS1;
+  FpgaSpiFault = 0;
   *nSS = 0;
   SpiX->DR = Cmd;                          // �������� Cmd
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   vu8 Info = SpiX->DR;                     // �������� Info
-  while(!(SpiX->SR & SPI_I2S_FLAG_TXE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_TXE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   SpiX->DR = 0;                            // �������� Dummy
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   u8 Byte = (SpiX->DR);                    // �������� Byte
   *nSS = 1;
   return Byte;
@@ -338,17 +428,18 @@ u16 FPGA_DataRd(u8 Dev, u8 Cmd)
 {
   SPI_TypeDef* SpiX = (SPI_TypeDef*)Hw.Fpga_Spi;
   vu8* nSS = (Dev == 0) ? Hw.pOut_nSS0 : Hw.pOut_nSS1;
+  FpgaSpiFault = 0;
   *nSS = 0;
   SpiX->DR = Cmd;                          // �������� Cmd
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   vu8 Info = SpiX->DR;                     // �������� Info
-  while(!(SpiX->SR & SPI_I2S_FLAG_TXE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_TXE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   SpiX->DR = 0;                            // �������� Dummy
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   u16 Data = (SpiX->DR) & 0xFF;            // �������� Data
-  while(!(SpiX->SR & SPI_I2S_FLAG_TXE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_TXE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   SpiX->DR = 0;                            // �������� Dummy
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   Data |= (u16)((SpiX->DR)<< 8);           // �������� Data
   *nSS = 1;
   return Data;
@@ -360,25 +451,26 @@ u32 FPGA_WordRd(u8 Dev, u8 Cmd)
 {
   SPI_TypeDef* SpiX = (SPI_TypeDef*)Hw.Fpga_Spi;
   vu8* nSS = (Dev == 0) ? Hw.pOut_nSS0 : Hw.pOut_nSS1;
+  FpgaSpiFault = 0;
   *nSS = 0;
   SpiX->DR = Cmd;                          // �������� Cmd
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   vu8 Info = SpiX->DR;                     // �������� Info
-  while(!(SpiX->SR & SPI_I2S_FLAG_TXE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_TXE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   SpiX->DR = 0;                            // �������� Dummy
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   u32 Word = (u8)(SpiX->DR);               // �������� Word
-  while(!(SpiX->SR & SPI_I2S_FLAG_TXE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_TXE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   SpiX->DR = 0;                            // �������� Dummy
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   Word |= ((u8)(SpiX->DR)) << 8;           // �������� Word
-  while(!(SpiX->SR & SPI_I2S_FLAG_TXE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_TXE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   SpiX->DR = 0;                            // �������� Dummy
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   Word |= ((u8)(SpiX->DR)) << 16;          // �������� Word
-  while(!(SpiX->SR & SPI_I2S_FLAG_TXE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_TXE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   SpiX->DR = 0;                            // �������� Dummy
-  while(!(SpiX->SR & SPI_I2S_FLAG_RXNE)){}
+  if(!SpiWait(SpiX, SPI_I2S_FLAG_RXNE)){ *nSS = 1; FpgaSpiFault = 1; return 0; }
   Word |= ((u8)(SpiX->DR)) << 24;          // �������� Word
   *nSS = 1;
   return Word;
@@ -420,11 +512,13 @@ void SetBase(u8 Base)
 *******************************************************************************/
 void SetOffsetA(u8 Range, u8 Offset)
 {
-  *Hw.pCh_A_Posn = Diff[CH_A][Range]+CALIBRAT(Slope[CH_A], Offset);
+  s32 pos = Diff[CH_A][Range] + CALIBRAT(Slope[CH_A], Offset) + ProbeCorrection(CH_A, Range);
+  *Hw.pCh_A_Posn = (u16)((pos < 0) ? 0 : (pos > 1023) ? 1023 : pos);
 }
 void SetOffsetB(u8 Range, u8 Offset)
 {
-  *Hw.pCh_B_Posn = Diff[CH_B][Range]+CALIBRAT(Slope[CH_B], Offset);
+  s32 pos = Diff[CH_B][Range] + CALIBRAT(Slope[CH_B], Offset) + ProbeCorrection(CH_B, Range);
+  *Hw.pCh_B_Posn = (u16)((pos < 0) ? 0 : (pos > 1023) ? 1023 : pos);
 }
 /*******************************************************************************
   Ԥ�������
@@ -440,6 +534,8 @@ void SetPreSmplDpth(u16 PsDpth)
 *******************************************************************************/
 void SetDgtlFrq(u16 Nfrq)
 {
+  if(Nfrq > 19) Nfrq = 19;
+  // In sweep mode FRQ controls the step rate. gSwpIdx owns the timer index.
   u32 arr = DGTL_ARR[Nfrq];
   u32 duty = GenDuty;                              // project: variable duty
   u32 ccr;
@@ -458,6 +554,8 @@ void SetDgtlFrq(u16 Nfrq)
 *******************************************************************************/
 void SetAnlgFrq(u16 Nfrq)
 {
+  if(Nfrq > 10) Nfrq = 10;
+  Menu[FRQ].Val = Nfrq;
   Hw.pDevInit(SO_ANLG);
   Hw.pFout_DMA(DISABLE);
   *Hw.pFout_DMA_PSC = ANLG_PSC[Nfrq];
@@ -469,7 +567,7 @@ void SetAnlgFrq(u16 Nfrq)
   } else {                                         // Sine/Tri/Saw from the WF100 table
     for(u32 i = 0; i < n; i++){
       u32 k = (n == 50) ? 2*i : i;
-      WfBuf[i] = 205+WF100[Menu[OUT].Val][k]*900/1000;
+      WfBuf[i] = (Menu[OUT].Val == WUSER) ? UserWave[k] : 205+WF100[Menu[OUT].Val][k]*900/1000;
     }
   }
   *Hw.pFout_DMA_CMA = (u32)&WfBuf;
@@ -491,7 +589,7 @@ void GenNoiseFill(u32 n)
   GenApply() replaces the OEM "OUT/FRQ -> SetDgtlFrq/SetAnlgFrq" branch. It maps
   the OUT wave type to the right hardware path and sets the duty for pulses:
     Sqr/Pul25/Pul75/Sweep -> digital timer path (square, up to 8 MHz)
-    Sine/Tri/Saw/Noise     -> analog DAC/DMA path (<= 50 KHz)
+    Sine/Tri/Saw/Noise     -> analog DAC/DMA path (<= 20 KHz)
   GenTick() (called each main loop) evolves the live-updating outputs:
     Noise -> refill WfBuf with fresh PRNG so the DMA replays moving noise
     Sweep -> walk the DGTL freq table; the FRQ knob sets the step rate
@@ -499,25 +597,32 @@ void GenNoiseFill(u32 n)
 *******************************************************************************/
 void GenApply(void)
 {
+  if(GenXKeeps()) return;                          // OFF or an extra mode, and OUT/FRQ unchanged
   u16 out = Menu[OUT].Val;
   if(out == PUL25)      GenDuty = 25;
   else if(out == PUL75) GenDuty = 75;
   else                  GenDuty = 50;
+  if(out > WUSER) { out = SINE; Menu[OUT].Val = SINE; }
   if(GEN_DGTL(out)){
+    if(Menu[FRQ].Val > 19) Menu[FRQ].Val = 19;
     if(out == SWEEP){ gSwpIdx = 0; gSwpCnt = 0; SetDgtlFrq(gSwpIdx); }
     else            SetDgtlFrq(Menu[FRQ].Val);
   } else {
+    if(Menu[FRQ].Val > 10) Menu[FRQ].Val = 10;
     SetAnlgFrq(Menu[FRQ].Val);                     // Sine/Tri/Saw/Noise
   }
 }
 
 void GenTick(void)
 {
+  if(GenXTick()) return;
   u16 out = Menu[OUT].Val;
   if(out == NOISE){
+    if(Menu[FRQ].Val > 10) Menu[FRQ].Val = 10;
     GenNoiseFill((Menu[FRQ].Val == 10) ? 50 : 100); // refill IN PLACE (no DMA churn)
   } else if(out == SWEEP){
-    u16 div = (Menu[FRQ].Val < 19) ? (19 - Menu[FRQ].Val) : 1; // higher FRQ -> faster
+    if(Menu[FRQ].Val > 19) Menu[FRQ].Val = 19;
+    u16 div = 20 - Menu[FRQ].Val; // higher FRQ -> faster
     if(++gSwpCnt >= div){
       gSwpCnt = 0;
       if(++gSwpIdx > 19) gSwpIdx = 0;              // DGTL table is 20 entries (10Hz..8MHz)
@@ -530,15 +635,17 @@ void GenInit(void)
 {
   // Menu[OUT].Max is a const layout field (uc16) fixed at SWEEP by the initializer,
   // so the bios PRM (which only restores the mutable .Val/.Src) cannot shrink it.
-  if(Menu[OUT].Val > SWEEP) Menu[OUT].Val = SINE;  // guard a stale/garbage saved value
-  GenApply();
+  if(Menu[OUT].Val > WUSER) Menu[OUT].Val = SINE;  // guard a stale/garbage saved value
+  if(Menu[FRQ].Val > (GEN_DGTL(Menu[OUT].Val) ? 19 : 10)) Menu[FRQ].Val = GEN_DGTL(Menu[OUT].Val) ? 19 : 10;
+  UserWaveLoad(UserWaveNo);
+  GenXOff();                                       // the saved wave is remembered, not driven
 }
 /*******************************************************************************
   ���ô�����ʽ
 *******************************************************************************/
 void SetTriggTyp(u8 Type, u8 Src)
 {
-  u8 Temp0, Temp1;
+  u8 Temp0 = TRIG_ANY, Temp1 = TRIG_ANY;
   if(Type < 8) switch(Src){
     case CH_A:
       Temp0 = Type+TRIG_AiDN;

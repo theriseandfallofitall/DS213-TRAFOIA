@@ -43,10 +43,11 @@ void SCSI_Inquiry_Cmd(void)
 *******************************************************************************/
 void SCSI_ReadFormatCapacity_Cmd(void)
 {
-  ReadFormatCapacity[ 4] = (u8)(SectorSize >> 24);
-  ReadFormatCapacity[ 5] = (u8)(SectorSize >> 16);
-  ReadFormatCapacity[ 6] = (u8)(SectorSize >>  8);
-  ReadFormatCapacity[ 7] = (u8)(SectorSize);
+  { u32 blocks = SectorAmnt + 1;
+    ReadFormatCapacity[ 4] = (u8)(blocks >> 24);
+    ReadFormatCapacity[ 5] = (u8)(blocks >> 16);
+    ReadFormatCapacity[ 6] = (u8)(blocks >>  8);
+    ReadFormatCapacity[ 7] = (u8)(blocks); }
 
   ReadFormatCapacity[ 9] = (u8)(SectorSize >> 16);
   ReadFormatCapacity[10] = (u8)(SectorSize >>  8);
@@ -201,7 +202,8 @@ void SCSI_Invalid_Cmd(void)
 u8 SCSI_Address_Management(u8 Cmd , u32 LBA , u32 BlockNbr)
 {
 
-  if ((LBA+BlockNbr) >= SectorAmnt){
+  /* SectorAmnt is the last LBA; a transfer is valid through that block. */
+  if (BlockNbr == 0 || LBA > SectorAmnt || BlockNbr - 1 > SectorAmnt - LBA){
     if (Cmd == SCSI_WRITE10)  Bot_Abort(BOTH_DIR);
     Bot_Abort(DIR_IN);
     Set_Scsi_Sense_Data(ILLEGAL_REQUEST, ADDRESS_OUT_OF_RANGE);

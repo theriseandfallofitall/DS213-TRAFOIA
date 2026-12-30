@@ -44,9 +44,24 @@ Program/PUBLIC/SysCalls.c \
 Program/APP/AppDisk.c \
 Program/APP/Calibrat.c \
 Program/APP/Draw.c \
+Program/APP/Layout.c \
 Program/APP/Main.c \
 Program/APP/Control.c \
+Program/APP/Settings.c \
+Program/APP/Shelf.c \
+Program/APP/Probe.c \
 Program/APP/Decode.c \
+Program/APP/Analysis.c \
+Program/APP/Views.c \
+Program/APP/SerialView.c \
+Program/APP/UserFiles.c \
+Program/APP/BootLogo.c \
+Program/APP/UserDisk.c \
+Program/APP/DfuEntry.c \
+Program/APP/GenX.c \
+Program/APP/GenMath.c \
+Program/APP/Backup.c \
+Program/APP/BackupFmt.c \
 Program/APP/Menu.c \
 Program/APP/Process.c \
 Program/APP/Sys.c \
@@ -111,7 +126,7 @@ CC = $(PREFIX)gcc
 AS = $(PREFIX)gcc -x assembler-with-cpp
 CP = $(PREFIX)objcopy
 SZ = $(PREFIX)size
-LD = $(GCC_PATH)gcc
+LD = $(PREFIX)gcc
 AR = $(GCC_PATH)ar
 endif
 HEX = $(CP) -O ihex
@@ -202,7 +217,7 @@ $(BUILD_DIR)/%.o: %.c Makefile | $(BUILD_DIR)
 	$(CC) -c $(CFLAGS) -Wa,-a,-ad,-alms=$(BUILD_DIR)/$(notdir $(<:.c=.lst)) $< -o $@
 
 $(BUILD_DIR)/%.o: %.s Makefile | $(BUILD_DIR)
-	$(AS) -c $(ASLAGS) $< -o $@
+	$(AS) -c $(ASFLAGS) $< -o $@
 
 $(BUILD_DIR)/$(TARGET).elf: $(OBJECTS) Makefile
 	$(CC) $(OBJECTS) $(LDFLAGS) -o $@
@@ -222,10 +237,10 @@ $(BUILD_DIR):
 #######################################
 clean:
 ifeq ($(OS),Windows_NT)
-	-erase /Q $(BUILD_DIR)
+	-cmd /c if exist "$(BUILD_DIR)" rmdir /s /q "$(BUILD_DIR)"
 else
-	-rm -fR $(BUILD_DIR)
-endif	
+	-rm -rf "$(BUILD_DIR)"
+endif
   
 #######################################
 # dependencies

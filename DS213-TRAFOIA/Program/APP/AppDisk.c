@@ -37,6 +37,34 @@ u8   *Var, *Data; // ���̹�����  8 λ����ָ��
 u32  *V32;        // ���̹����� 32 λ����ָ��
 u32  SectorSize, SectorAmnt;
 
+/* The USB interrupt reads and writes the same SPI flash. If it fires while the main
+   loop is part-way through a transfer both hang or corrupt data, so hold USB off for
+   one sector. The host just sees the disk answer a little later. */
+volatile u32 HostWrites;                    /* file sectors the PC has written */
+u8 UsbIsOn(void)
+{
+  return !__get_IPSR() && (NVIC->ISER[USB_LP_CAN1_RX0_IRQn >> 5] & (1u << (USB_LP_CAN1_RX0_IRQn & 31))) != 0;
+}
+void UsbRelease(void) { NVIC_EnableIRQ(USB_LP_CAN1_RX0_IRQn); }
+u8 UsbHold(void)
+{
+  if(!UsbIsOn()) return 0;
+  NVIC_DisableIRQ(USB_LP_CAN1_RX0_IRQn);
+  __DSB(); __ISB();
+  return 1;
+}
+void FlashWrite(u8 *pBuf, u32 Addr)
+{
+  u8 held = UsbHold();
+  Hw.pSpiFlashSecW((u32)pBuf, Addr, SectorSize);
+  if(held) NVIC_EnableIRQ(USB_LP_CAN1_RX0_IRQn);
+}
+void FlashRead(u8 *pBuf, u32 Addr, u16 n)
+{
+  u8 held = UsbHold();
+  Hw.pSpiFlashRead((u32)pBuf, Addr, n);
+  if(held) NVIC_EnableIRQ(USB_LP_CAN1_RX0_IRQn);
+}
 /*******************************************************************************
   Description  : USB Disk initial   
 *******************************************************************************/
@@ -50,6 +78,15 @@ void AppDiskInit(void)
   V32[WR_CNT] = 0;
   V32[RD_CNT] = 0;
 }
+/* project: a bus reset or a new connection ends a transfer that was cut off, or the next
+   one would go on from its place. */
+void DiskTransferReset(void)
+{
+  if(!Var) return;
+  Var[USB_ST] = TXFR_IDLE;
+  V32[WR_CNT] = 0;
+  V32[RD_CNT] = 0;
+}
 
 /*******************************************************************************
   Description  : USB Disk sector write  
@@ -57,7 +94,11 @@ void AppDiskInit(void)
 void ProgDiskSect(u8 *pBuf, u32 Addr)
 {
   if (ControlDiskWrite(pBuf, Addr)) return;   // project: consumed as host command
-  Hw.pSpiFlashSecW((u32)&pBuf[0], Addr, SectorSize);
+  /* The last six sectors hold settings and control mailboxes. Ordinary FAT
+     writes there are discarded; SaveParam writes its own sector directly. */
+  if (SectorAmnt >= 5 && Addr >= (SectorAmnt - 5) * SectorSize) return;
+  if (__get_IPSR()) HostWrites++;
+  FlashWrite(pBuf, Addr);
 }
 
 /*******************************************************************************
@@ -66,7 +107,7 @@ void ProgDiskSect(u8 *pBuf, u32 Addr)
 void ReadDiskData(u8 *pBuf, u32 Addr, u16 n)
 {
   if (ControlDiskRead(pBuf, Addr, n)) return;   // project: control response sector
-  Hw.pSpiFlashRead((u32)&pBuf[0], Addr, n);
+  FlashRead(pBuf, Addr, n);
 }
 
 /*******************************************************************************
@@ -84,6 +125,19 @@ void Read_Memory(u32 RdOffset, u32 RdLength)
   if(Var[USB_ST] == TXFR_ONGOING){
     if(!V32[RD_CNT]){
       ReadDiskData(DiskBuf, Offset, SectorSize);
+      // Expose unused reserved tail clusters as bad in both FAT12 mirrors.
+      // Preserve allocated entries and adjacent nibbles, never rewrite flash here.
+      if ((Offset == 0x1000 || Offset == 0x2000) && SectorSize == 4096 && SectorAmnt == 2047) {
+        for (u32 c = 2037; c <= 2042; c++) {
+          u32 pos = c + c/2, shift = (c & 1) * 4;
+          u16 word = DiskBuf[pos] | ((u16)DiskBuf[pos+1] << 8);
+          if (((word >> shift) & 0xfff) == 0) {
+            word |= (u16)(0xff7u << shift);
+            DiskBuf[pos] = (u8)word;
+            DiskBuf[pos+1] = (u8)(word >> 8);
+          }
+        }
+      }
       UserToPMABufferCopy(DiskBuf, ENDP1_TXADDR, BULK_MAX_PACKET_SIZE);
       V32[RD_CNT] = SectorSize-BULK_MAX_PACKET_SIZE;
       Block       = BULK_MAX_PACKET_SIZE;

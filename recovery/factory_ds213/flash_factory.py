@@ -78,8 +78,10 @@ class RawVolume:
         return bool(k32.DeviceIoControl(self.handle, code, None, 0, None, 0, ctypes.byref(done), None))
 
     def prepare(self):
-        for code in (FSCTL_LOCK, FSCTL_DISMOUNT, FSCTL_EXT_DASD):
-            self._ioctl(code)
+        for code, label in ((FSCTL_LOCK, "lock volume"), (FSCTL_DISMOUNT, "dismount volume"),
+                            (FSCTL_EXT_DASD, "allow extended DASD I/O")):
+            if not self._ioctl(code):
+                raise werr(label)
 
     def _seek(self, off):
         np = ctypes.c_int64()
@@ -90,6 +92,8 @@ class RawVolume:
         self._seek(off); buf = ctypes.create_string_buffer(length); done = ctypes.c_uint32()
         if not k32.ReadFile(self.handle, buf, length, ctypes.byref(done), None):
             raise werr(f"read {off:#x}")
+        if done.value != length:
+            raise OSError(f"short read at {off:#x}: {done.value}/{length}")
         return buf.raw[:done.value]
 
     def _write(self, off, data):
@@ -119,12 +123,81 @@ class RawVolume:
 def u16(d, o): return d[o] | (d[o + 1] << 8)
 
 
-def root_dir_offset(boot):
+def volume_geometry(boot):
+    if len(boot) != SECTOR:
+        raise RuntimeError("short DFU boot sector")
     bps = u16(boot, 11); spc = boot[13]; reserved = u16(boot, 14)
-    fats = boot[16]; total = u16(boot, 19); fatsec = u16(boot, 22)
-    if bps != 512 or spc != 1 or total not in (1024, 4096):
+    fats = boot[16]; roots = u16(boot, 17); total = u16(boot, 19); fatsec = u16(boot, 22)
+    if bps != SECTOR or spc != 1 or total not in (1024, 4096):
         raise RuntimeError(f"not a DFU volume (bps={bps} spc={spc} sectors={total})")
-    return bps * (reserved + fats * fatsec)
+    if reserved < 1 or fats < 1 or roots < 1 or fatsec < 1:
+        raise RuntimeError("invalid DFU FAT geometry")
+    root = bps * (reserved + fats * fatsec)
+    root_size = ((roots * 32 + bps - 1) // bps) * bps
+    volume_size = total * bps
+    if root + root_size > volume_size:
+        raise RuntimeError("DFU root directory extends beyond the volume")
+    return {"sector_size": bps, "sectors": total, "root": root, "root_entries": roots,
+            "root_size": root_size, "volume_size": volume_size}
+
+
+def root_dir_offset(boot):
+    return volume_geometry(boot)["root"]
+
+
+def validate_hex(data: bytes) -> None:
+    """Validate Intel HEX checksums and restrict every data byte to the DS213 APP range."""
+    if not data:
+        raise RuntimeError("empty HEX payload")
+    upper = 0
+    eof = False
+    data_bytes = 0
+    for lineno, raw in enumerate(data.splitlines(), 1):
+        if not raw:
+            continue
+        try:
+            line = raw.decode("ascii")
+            if not line.startswith(":") or (len(line) - 1) % 2:
+                raise ValueError("bad record framing")
+            rec = bytes.fromhex(line[1:])
+        except Exception as exc:
+            raise RuntimeError(f"invalid Intel HEX record on line {lineno}") from exc
+        if len(rec) < 5 or len(rec) != rec[0] + 5 or (sum(rec) & 0xff):
+            raise RuntimeError(f"bad Intel HEX length/checksum on line {lineno}")
+        count, addr, kind = rec[0], (rec[1] << 8) | rec[2], rec[3]
+        body = rec[4:4 + count]
+        if kind == 0:
+            if eof:
+                raise RuntimeError("data record after Intel HEX EOF")
+            if addr + count > 0x10000:
+                raise RuntimeError(f"Intel HEX data record crosses a 64 KiB boundary on line {lineno}")
+            data_bytes += count
+            start = upper + addr
+            end = start + count
+            if count and (start < 0x08008000 or end > 0x08040000):
+                raise RuntimeError(f"HEX data outside DS213 APP region on line {lineno}: {start:#x}-{end:#x}")
+        elif kind == 1:
+            if count != 0 or addr != 0:
+                raise RuntimeError(f"invalid Intel HEX EOF on line {lineno}")
+            eof = True
+        elif kind == 2:
+            if count != 2 or addr != 0:
+                raise RuntimeError(f"invalid extended segment record on line {lineno}")
+            upper = int.from_bytes(body, "big") << 4
+        elif kind == 4:
+            if count != 2 or addr != 0:
+                raise RuntimeError(f"invalid extended linear record on line {lineno}")
+            upper = int.from_bytes(body, "big") << 16
+        elif kind in (3, 5):
+            if count != 4:
+                raise RuntimeError(f"invalid start-address record on line {lineno}")
+        else:
+            raise RuntimeError(f"unsupported Intel HEX record type {kind} on line {lineno}")
+    if not eof:
+        raise RuntimeError("Intel HEX payload has no EOF record")
+    if data_bytes == 0:
+        raise RuntimeError("Intel HEX payload has no application data")
+
 
 
 def is_dfu_volume(letter):
@@ -162,13 +235,12 @@ def dirent(ext: str, size: int) -> bytes:
     return bytes(e)
 
 
-def find_empty_dirent(v: "RawVolume", root: int) -> int:
-    """First free root-dir slot (0x00/0xE5). Never clobbers the DFU_V label at root."""
-    off = root
-    while off < root + 32 * 16:
+def find_empty_dirent(v: "RawVolume", root: int, root_entries: int) -> int:
+    """First free entry inside the boot-sector-declared root directory."""
+    for index in range(root_entries):
+        off = root + index * 32
         if v.read(off, 1)[0] in (0x00, 0xE5):
             return off
-        off += 32
     raise RuntimeError("no empty root dir entry")
 
 
@@ -180,12 +252,17 @@ def write_one(drive: str, source: Path):
     with RawVolume(drive) as v:
         v.prepare()
         boot = v.read(0, 512)
-        root = root_dir_offset(boot)
-        if v.read(root, 5) not in (b"DFU V", b"DFU_V"):
+        geom = volume_geometry(boot)
+        root = geom["root"]
+        if v.read(root, 11)[0:5] not in (b"DFU V", b"DFU_V"):
             raise RuntimeError("root label is not DFU_V*")
-        if DATA_OFFSET + len(data) > 512 * u16(boot, 19):
+        if not data:
+            raise RuntimeError("refusing an empty firmware payload")
+        if DATA_OFFSET + len(data) > geom["volume_size"]:
             raise RuntimeError("file too large for DFU volume")
-        slot = find_empty_dirent(v, root)
+        if ext == "HEX":
+            validate_hex(data)
+        slot = find_empty_dirent(v, root, geom["root_entries"])
         v.write(DATA_OFFSET, data)
         v.write(slot, dirent(ext, size))
     print(f"  wrote {source.name} ({len(data)} B) as A.{ext} @0x{DATA_OFFSET:x}, dirent@0x{slot:x}")
@@ -213,11 +290,22 @@ def main():
     sources = {}
     for ext, _name in stages:
         # locate the source file by extension (so v-number changes don't break it)
-        src = next((p for p in fwdir.iterdir() if p.suffix.lower() == "." + ext), None)
+        candidates = sorted(p for p in fwdir.iterdir() if p.is_file() and p.suffix.lower() == "." + ext)
         if ext == "adr":
-            src = fwdir / "FPGA_CFG.ADR"
+            candidates = [fwdir / "FPGA_CFG.ADR"] if (fwdir / "FPGA_CFG.ADR").is_file() else []
+        if len(candidates) > 1:
+            print(f"duplicate {ext} payloads in {fwdir}; select one explicitly", file=sys.stderr); return 2
+        src = candidates[0] if candidates else None
         if not src or not src.exists():
             print(f"missing {ext} file in {fwdir}; see recovery/factory_ds213/README.md", file=sys.stderr); return 2
+        try:
+            payload = src.read_bytes()
+            if not payload:
+                raise RuntimeError("empty payload")
+            if ext == "hex":
+                validate_hex(payload)
+        except Exception as exc:
+            print(f"invalid {ext} payload {src}: {exc}", file=sys.stderr); return 2
         sources[ext] = src
 
     for ext, _name in stages:

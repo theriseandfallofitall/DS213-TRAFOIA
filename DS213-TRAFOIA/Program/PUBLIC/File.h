@@ -26,6 +26,8 @@
   #define SUM_ERR                 6 // –£—È∫Õ¥ÌŒÛ
   #define RD_ERR                  8 // …»«¯∂¡¥ÌŒÛ
   #define WR_ERR                  9 // …»«¯–¥¥ÌŒÛ
+  #define SAVE_STOP               20 // project: stopped with a key
+  #define SAVE_NOTRIG             21 // project: no complete capture to save
   #define DISK_ERR                10 // ¥≈≈Ã¥ÌŒÛ
 
   extern uc8 F_NAME[][12];
@@ -34,10 +36,12 @@
   u8  SaveParam(void);
   u8  LoadParam(void);
   void CleanParamDir(void);   // project: purge stale <SN>.PRM/.BAK dir entries
-  u8  SaveBuf(u8 FileNum);
-  u8  SaveCsv(u8 FileNum);
-  u8  SaveTrack(u8 FileNum);
-  u8  LoadTrack(u8 FileNum);
+  u8 RemoteFileAction(u8 action, u16 number, u8 overwrite);
+  u8  SaveBuf(u16 FileNum);
+  void SaveProgress(u8 *name, u32 done, u32 total);
+  u8  SaveCsv(u16 FileNum);
+  u8  SaveTrack(u16 FileNum);
+  u8  LoadTrack(u16 FileNum);
   u16 SeekMaxFileNum(u8 *pName); 
 
 #endif

@@ -68,8 +68,8 @@ void TimeMeasur(uimenu *MeterT)
 u8 EffectiveMeasur(u8 CHn, u8 MaxV, u8 MinV)
 {
   if(MaxV-MinV < 20) return 0;                          // ��������˳�
-  u32 Mid = (MaxV+MinV)/2, Rms, Sqs = 0, Cnt = 0;
-  u32 Lst, CnS = 0;
+  u32 Mid = (MaxV+MinV)/2, Rms = 0, Sqs = 0, Cnt = 0;
+  u32 Lst = 0, CnS = 0;
   for(u32 x = X_BASE; x < X_SIZE; x++){
     s32 Vin = Track[CHn+x*4]-Yn[CHn];
     Sqs = Sqs+Vin*Vin, Cnt++;                           // �ۼ�ƽ��ֵ
@@ -97,7 +97,7 @@ u8 EffectiveMeasur(u8 CHn, u8 MaxV, u8 MinV)
 /*******************************************************************************
   ��ʾͬ������
 *******************************************************************************/
-void DispSync(void)
+static void AcquireFrame(u8 draw)
 {
   u32 ViewPosi = 30*Menu[XNP].Val*BASE_KP1[Menu[TIM].Val]/1024; // ��ֵ����
   
@@ -125,7 +125,7 @@ void DispSync(void)
       WaveFormExtract(0);                             // ��ͷ��ʼ��ȡ
     break;
   }
-  DisplayWaveForm();                                  // ��ʾ��ȡ�Ĳ���
+  if(draw) DisplayWaveForm();
   if(ScrnF){
     MaxA = FPGA_ByteRd(A_C_CH, VMAX), MinA = FPGA_ByteRd(A_C_CH, VMIN);
     MaxB = FPGA_ByteRd(B_D_CH, VMAX), MinB = FPGA_ByteRd(B_D_CH, VMIN);
@@ -141,6 +141,13 @@ void DispSync(void)
 /*******************************************************************************
   ��ʾ������ȡ���ֵ
 *******************************************************************************/
+
+
+void DispSyncCapture(void) { AcquireFrame(0); }
+void DispSync(void) { AcquireFrame(1); }
+/*******************************************************************************
+  acquisition extract
+*******************************************************************************/
 u8 WaveFormExtract(u16 Xposi)
 {
   FPGA_DataWr(A_C_CH, SMPL_RPTR, Xposi);              // ��ǰ����λ�ö�ָ��
@@ -154,14 +161,16 @@ u8 WaveFormExtract(u16 Xposi)
   s32 n = Menu[T3S].Val;                              // n = 2~7 ��Ӧ�ڸ�������
   s32 m = Menu[T4S].Val;                              // m = 2~5 ��Ӧ�ڼ�¼ 0~3
   u8* p = (u8*)Track;
-  u8* q = (u8*)&Recod[m-2];
+  u8* q = &Recod[m > 1 ? m-2 : 0];
   u32 Fposi = Recod[4*359+m-2];
   u32 k, LastA, LastB, LastC, LastD;
   u32 x = 0;
   
   while(1){
     u32 SmplAC = FPGA_SmplRd(A_C_CH);
+    if(FpgaSpiFault) return EMPTY;
     u32 SmplBD = FPGA_SmplRd(B_D_CH);
+    if(FpgaSpiFault) return EMPTY;
     u32 Status = SmplAC | SmplBD;
     if(Status & TRIGG) Trigg = 1;
     if(Status & SCRNF) ScrnF = 1;
@@ -222,8 +231,20 @@ u8 WaveFormExtract(u16 Xposi)
 /*******************************************************************************
   Update_Range: 
 *******************************************************************************/
+#define SLOW_TIM_MAX 5                             // SLOW works at 20mS/div and slower
+u8 SlowBackTim = 0xFF;                             // time/div to return to, 0xFF = none
+
 void CtrlUpdate(u8 Item) 
 {
+  // SLOW needs a slow time base. Lend it one and give the old one back afterwards.
+  if(Item == SYN && Menu[SYN].Val != SLOW && SlowBackTim != 0xFF){
+    Menu[TIM].Val = SlowBackTim, SlowBackTim = 0xFF;
+    Menu[TIM].Flg |= UPDT;
+  } else if((Item == SYN || Item == TIM) && Menu[SYN].Val == SLOW && Menu[TIM].Val > SLOW_TIM_MAX){
+    if(SlowBackTim == 0xFF) SlowBackTim = (u8)Menu[TIM].Val;
+    Menu[TIM].Val = SLOW_TIM_MAX;
+    Menu[TIM].Flg |= UPDT;
+  }
   u16 Value = Menu[Item].Val;
   u32 Tw;
   switch(Item){

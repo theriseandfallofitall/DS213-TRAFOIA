@@ -1,0 +1,4 @@
+*.sh text eol=lf
+release/DS213_scope.hex -text
+# the web installer checks its SHA-256: the same bytes as Miniware's zip on every system
+factory-images/DS213AppV1.28/DS213AppV1.28.hex text eol=crlf

@@ -3,9 +3,11 @@ DS213 two-fold-scope project — licensing
 This repository contains two kinds of code under different terms.
 
 1) Host-side tooling and project additions — MIT License
-   Applies to: everything under DS213-TRAFOIA/host/, the project source files
-   added on top of the OEM firmware (notably Program/APP/Control.c and
-   Program/APP/Decode.c), and the documentation in this repo.
+   Applies to: everything under DS213-TRAFOIA/host/ and tools/, the project
+   source files added on top of the OEM firmware, and the documentation in this
+   repo. The added files are, in DS213-TRAFOIA/Program/APP/ (.c and .h):
+   Analysis, Backup, BackupFmt, BootLogo, Control, Decode, DfuEntry, GenMath,
+   GenX, Layout, Probe, SerialView, Settings, Shelf, UserDisk, UserFiles, Views.
 
    MIT License
 
@@ -35,6 +37,8 @@ This repository contains two kinds of code under different terms.
    here for the purpose of building and extending the DS213 firmware. It remains
    under its original terms; no additional rights are granted to it by this file.
    Likewise the stock images and FPGA bitstream under factory-images/.
+   The built firmware (release/DS213_scope.hex, also inside the web installer)
+   contains code of both kinds.
 
 This is an independent enthusiast project and is not affiliated with or endorsed
 by Miniware. Flashing custom firmware is at your own risk; it targets the DS213

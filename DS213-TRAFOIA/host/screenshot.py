@@ -13,6 +13,7 @@ Pure renderer (PIL only); the data comes from ds213ctl.Scope.snapshot(). Use via
 from __future__ import annotations
 
 from PIL import Image, ImageDraw, ImageFont
+from ds213ctl import VALUES, vdiv_label
 
 X_SIZE = 360           # CAP trace length (samples / on-screen X pixels)
 Y_SIZE = 200           # CAP Y-pixel range; device origin is bottom (0=bottom ..
@@ -91,15 +92,35 @@ def device_png_bytes(rows):
     return buf.getvalue()
 
 
+def effective_labels(snapshot):
+    """Copy display labels, replacing raw analog range labels with probe-scaled values."""
+    labels = dict(snapshot.get("labels", snapshot.get("menu", {})))
+    menu = snapshot.get("menu", {})
+    for coupling, voltage_range in (("CPA", "RNA"), ("CPB", "RNB")):
+        cp = menu.get(coupling, labels.get(coupling))
+        rng = menu.get(voltage_range, labels.get(voltage_range))
+        try:
+            if isinstance(cp, str) and not cp.isdigit():
+                cp = VALUES[coupling].index(cp.upper())
+            if isinstance(rng, str) and not rng.isdigit():
+                rng = VALUES[voltage_range].index(rng)
+            labels[voltage_range] = vdiv_label(int(rng), int(cp))
+            labels[coupling] = VALUES[coupling][int(cp)]
+        except (ValueError, TypeError):
+            # Preformatted snapshots may already carry an effective range label.
+            pass
+    return labels
+
+
 def render_image(snapshot, scale=2):
     """Build and return the PIL Image for a snapshot (shared by render/render_bytes)."""
     tracks = snapshot.get("tracks", {})
     meas = snapshot.get("meas", {})
-    lab = snapshot.get("labels", snapshot.get("menu", {}))
+    lab = effective_labels(snapshot)
 
     pad = 8 * scale
     gw, gh = X_SIZE * scale, Y_SIZE * scale          # graticule pixel size
-    head_h = 18 * scale
+    head_h = 30 * scale
     foot_h = 60 * scale
     W = gw + 2 * pad
     H = head_h + gh + foot_h + 2 * pad
@@ -113,10 +134,11 @@ def render_image(snapshot, scale=2):
     # ---- header: timebase / ranges / generator ----------------------------
     hdr = (f"TIM {lab.get('TIM','?')}/div   "
            f"A:{lab.get('CPA','?')} {lab.get('RNA','?')}   "
-           f"B:{lab.get('CPB','?')} {lab.get('RNB','?')}   "
-           f"GEN {lab.get('OUT','?')} {lab.get('FRQ','?')}   "
-           f"SYN {lab.get('SYN','?')}   {lab.get('RUN','?')}")
+           f"B:{lab.get('CPB','?')} {lab.get('RNB','?')}/div")
     d.text((pad, pad), hdr, fill=(200, 210, 220), font=f_small)
+    hdr = (f"GEN {lab.get('OUT','?')} {lab.get('FRQ','?')}   "
+           f"SYN {lab.get('SYN','?')}   {lab.get('RUN','?')}")
+    d.text((pad, pad + 12 * scale), hdr, fill=(200, 210, 220), font=f_small)
 
     # ---- graticule --------------------------------------------------------
     d.rectangle([gx0, gy0, gx0 + gw, gy0 + gh], outline=(60, 70, 80))
