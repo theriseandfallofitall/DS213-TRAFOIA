@@ -127,8 +127,7 @@ Revision 8 has three rows on the Device settings page (Menu, Browse, Device):
 
 `tools/web_installer/` is a page for desktop Chrome or Edge: one Install button writes the firmware file
 to the DFU disk. Folded below it: copy the scope's disk first, use another file, compare afterwards,
-or go back to Miniware's own firmware 1.28 (`factory-images/DS213AppV1.28`, built in unchanged; the file itself
-works on a real scope when `flash_usb.py --button --no-backup` writes it). It also shows the features, with pictures from `docs/screenshots/`. A browser cannot read the chip or
+or go back to Miniware's own firmware 1.28 (`factory-images/DS213AppV1.28`, built in unchanged; proven on a real scope). It also shows the features, with pictures from `docs/screenshots/`. A browser cannot read the chip or
 raw disk sectors, so it cannot replace the backup `flash_usb.py` makes.
 
 ```bash
@@ -140,12 +139,15 @@ Open `tools/web_installer/site/index.html`; add `?demo` to try it with no scope.
 <https://theriseandfallofitall.github.io/DS213-TRAFOIA/>. To publish a new version, start the *Publish web installer*
 workflow by hand (`.github/workflows/pages.yml`); nothing publishes on push.
 
-**Installing from the page is switched off** (`state.paused` in `app.js`; the demo still works). On 2026-12-30 it
-wrote a file, the scope renamed it to `.RDY` and the page said Installed, but the chip kept its old firmware. This happened
-with the factory file and with revision 8. So `.RDY` alone is not proof: read the chip back.
+How it writes: 16 KB of harmless records and then the firmware, in one file named `_DS213.HEX`; then an end marker
+(`_END.HEX`) that the scope takes only when the whole firmware came before it; then an empty `DS213.HEX`,
+which the scope renames to `.RDY` or `.ERR`. The reason is in [FINDINGS.md](FINDINGS.md#recovery--dfu-notes). The first version
+wrote a plain `DS213.HEX`: the scope often ignored the data and still answered `.RDY`, so the page said Installed while the
+chip kept its old firmware. After any change to the writing, read the chip back; `.RDY` alone is not proof.
 
-Earlier that day (Chrome on Windows, update mode by the Pause button) an older version of the page
-replaced a marked test build with the release; all 134,036 bytes matched and the bootloader was unchanged.
+Proven on a real scope on 2026-12-30 (Chrome on Windows): 15 of 15 installs arrived as sent. 14 were compared byte for byte in the
+chip; the other was the factory firmware, which started and showed 1.28. macOS and Linux have not been tried with the page.
+
 Entered with the Pause button, update mode lasts until power-off: the bootloader does not restart by itself, and a
 web page cannot restart it. A plain Windows file copy of a large `.hex` has been rejected (`.ERR`) before.
 The DFU disk is made fresh at every start and holds `._.Trashes`, `.Trashes` and `.fseventsd` of its own; the page knows it by

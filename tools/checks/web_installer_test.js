@@ -102,21 +102,72 @@ test("update disk: recognised by its name or its own marker files", async () => 
   assert.equal(await sure(new Fake.MemDir("")), false);
   assert.equal(await sure(new Fake.MemDir("", { "NOTES.TXT": bytes("") })), false);
 });
-test("write: a disk that says nothing is not a success, a late answer is", async () => {
+const send = (disk, hex, wait = 3000) => DS.writeFirmware(disk, hex, [], wait, Infinity);
+test("write: a disk that says nothing is not a success, a late answer is, also after a drop-out", async () => {
   const quiet = new Fake.MemDir("");
-  assert.equal(await DS.writeFirmware(quiet, Fake.demoHex(), [], 0), "unknown");
-  const late = new Fake.MemDir("");
-  setTimeout(() => late.items.set("DS213.RDY", late.items.get("DS213.HEX")), 400);
-  assert.equal(await DS.writeFirmware(late, Fake.demoHex(), []), "accepted");
+  assert.equal(await send(quiet, Fake.demoHex(), 0), "unknown");
+  const late = new Fake.MemDir(""), entries = late.entries.bind(late);
+  let back = 0;
+  late.entries = async function* () {
+    if (late.items.has("DS213.HEX") && !back) back = Date.now() + 600;
+    if (back && Date.now() < back) throw new Error("the disk is gone");
+    if (back) late.items.set("DS213.RDY", late.items.get("DS213.HEX"));
+    yield* entries();
+  };
+  assert.equal(await send(late, Fake.demoHex()), "accepted");
 });
 test("write: the file is checked first and the scope's answer is read", async () => {
   const disk = Fake.updateDisk();
-  await assert.rejects(DS.writeFirmware(disk, bytes("nonsense"), []));
+  await assert.rejects(send(disk, bytes("nonsense")));
   assert.equal(disk.items.size, 0);
-  assert.equal(await DS.writeFirmware(disk, Fake.demoHex(), []), "accepted");
+  assert.equal(await send(disk, Fake.demoHex()), "accepted");
   const spoiled = Fake.updateDisk();
-  spoiled.spoil = (data) => data.subarray(0, 40);
-  assert.equal(await DS.writeFirmware(spoiled, Fake.demoHex(), []), "rejected");
+  spoiled.spoil = (data) => { data[17000] ^= 1; return data; };
+  assert.equal(await send(spoiled, Fake.demoHex()), "rejected");
+});
+test("write: whatever the scope ignores at the start, the whole firmware arrives", async () => {
+  const want = DS.parseHex(Fake.demoHex());
+  for (const skip of [0, 1, 8, 16, 32]) {
+    let got = null;
+    assert.equal(await send(Fake.updateDisk((hex) => { got = hex; }, skip), Fake.demoHex()), "accepted");
+    assert.deepEqual(Buffer.from(got.image), Buffer.from(want.image), `skip ${skip}`);
+    assert.deepEqual(Buffer.from(got.used), Buffer.from(want.used), `skip ${skip}`);
+  }
+});
+test("write: the plain file the old page wrote is accepted by the scope but not installed", async () => {
+  let got = null;
+  const disk = Fake.updateDisk((hex) => { got = hex; });
+  await DS.write(disk, "DS213.HEX", Fake.demoHex());
+  assert.equal(await DS.updateResult(disk, 0), "accepted");
+  assert.equal(got, null);
+});
+test("write: an end marker without the whole firmware before it is refused, so is .NOT", async () => {
+  const lazy = Fake.updateDisk(), closed = lazy.closed;
+  lazy.closed = (file) => (file.name === "_DS213.HEX" ? undefined : closed(file));    /* still in the computer */
+  assert.equal(await send(lazy, Fake.demoHex()), "rejected");
+  const not = new Fake.MemDir("", { "DS213.NOT": bytes("") });
+  assert.equal(await DS.updateResult(not, 0), "rejected");
+  assert.equal((await DS.checkUpdateDisk(not)).ok, false);
+});
+test("write: accepted, but far too fast to be programmed, is not a success", async () => {
+  assert.equal(await DS.writeFirmware(Fake.updateDisk(), Fake.demoHex(), [], 3000, 0.01), "unknown");
+});
+test("write: filler in whole sectors, then the file unchanged; loose files are put in order", () => {
+  const release = new Uint8Array(fs.readFileSync(path.join(__dirname, "../../release/DS213_scope.hex")));
+  const out = DS.updateFile(release), filler = out.length - release.length;
+  assert.equal(filler, 16384);
+  assert.deepEqual(Buffer.from(out.subarray(filler)), Buffer.from(release));
+  for (let at = 0; at < filler; at += 512) {
+    const lines = Buffer.from(out.subarray(at, at + 512)).toString().split("\r\n");
+    assert.equal(lines.pop(), "");
+    for (const line of lines) {
+      assert.match(line, /^:0[24]00000[45]/);
+      assert.equal(Buffer.from(line.slice(1), "hex").reduce((a, v) => a + v, 0) & 255, 0);
+    }
+  }
+  const text = Buffer.from(Fake.demoHex()).toString();
+  assert.deepEqual(DS.updateFile(bytes(text.toLowerCase().replace(/\r/g, "") + "\n\n")), DS.updateFile(bytes(text)));
+  assert.throws(() => DS.parseHex(bytes(upper + rec(0x8010, 0, [1, 2]) + end)), /start of a page/);
 });
 
 test("after the install: firmware, bootloader and licence are compared", async () => {
@@ -124,7 +175,7 @@ test("after the install: firmware, bootloader and licence are compared", async (
   const copy = await DS.backUp(b.scope, b.computer, "1");
   const hex = DS.parseHex(b.hexBytes);
   assert.ok((await DS.verifyInstall(b.scope, hex, copy.backup)).wrong > 0);
-  await DS.writeFirmware(b.update, b.hexBytes, copy.files);
+  assert.equal(await DS.writeFirmware(b.update, b.hexBytes, copy.files, 3000, Infinity), "accepted");
   assert.deepEqual(await DS.verifyInstall(b.scope, hex, copy.backup), { wrong: 0, boot: true, licence: 0x12345678 });
   const other = DS.checkBackup(Fake.demoBackup(Fake.demoFlash(hex, 0x11111111)));
   assert.equal((await DS.verifyInstall(b.scope, hex, other)).boot, false);

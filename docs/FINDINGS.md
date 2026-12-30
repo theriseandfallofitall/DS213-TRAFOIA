@@ -107,6 +107,19 @@ SWD-alive method if the 2-button mode ever fails.
 - On Linux flashing uses `recovery/dfuload/dfuload`; on Windows, `recovery/dfu_write_windows.py`
   (large `.hex` needs the raw writer — a plain Windows file copy is renamed `.ERR`). `.ADR` files copy
   fine; `.bin` needs the raw writer too.
+- **How the bootloader (V3.73C) takes a `.hex`**, read from its code (handler at `0x080001A8`, directory scan at
+  `0x08000560`) and confirmed on a scope on 2026-12-30:
+  - It parses and programs each data sector as it arrives, in the order it arrives, wherever it lies on the disk. It erases
+    a 2 KB page when data for the page's first address arrives, so a file must start each page it uses at its beginning.
+  - Until it sees a `.HEX` entry with a start cluster, it ignores sectors below disk offset `0xAA00`, and those up to `0x1000` behind the last sector it had seen at its last
+    reset. That is no error. A file placed there loses its first 4 KB, or everything.
+  - Once it takes data, each record must be `:`, hex, CR LF. Anything else, also data after the end record that does not start with a line feed, is an error, and it
+    ignores all data until the next reset.
+  - `.RDY` means "no error so far", not "installed". `.NOT` means an address outside the app area. `.ERR` means an error, or an ending it does not know (also a
+    browser's `.crswap`). After any of them, the disk drops off USB for about 0.8 s and the bootloader resets.
+  - Names starting with `_` are left alone, but their data is still programmed.
+  - The raw writers put the data at `0xF000`, clear of all this. A normal file copy lands wherever the system finds room, so
+    whether it works is luck.
 
 ## Firmware build notes
 

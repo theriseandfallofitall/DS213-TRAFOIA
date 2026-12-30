@@ -60,6 +60,9 @@
     }
     if (!eof) throw new Error("The file has no end record. It may be cut short.");
     if (!count) throw new Error("The file holds no firmware.");
+    for (let page = 0; page < used.length; page += 2048)       /* the bootloader erases a page at its first address */
+      if (!used[page] && used.subarray(page, page + 2048).includes(1))
+        throw new Error("The firmware does not begin at the start of a page, so the scope would not erase it first.");
     return { count, image, used };
   }
 
@@ -166,7 +169,7 @@
       if (SKIP.includes(name.toLowerCase())) continue;
       if (handle.kind === "directory")
         return { ok: false, why: `It holds a folder (${name}). The update disk has none.` };
-      if (/\.(RDY|ERR)$/i.test(name))
+      if (/\.(RDY|ERR|NOT)$/i.test(name))
         return { ok: false, why: `It already took a file (${name}). Switch the scope off and start again at step 1.` };
       if (/\.(HEX|CRSWAP)$/i.test(name)) continue;
       if (SCOPE_FILE.test(name) || copied.has(name.toUpperCase()))
@@ -181,27 +184,48 @@
     return { ok: true, others, sure: /^DFU/i.test(label) || marked };
   }
 
-  /* What the update disk says about a file: the scope renames it. */
-  async function updateResult(dir, wait = 3000) {
+  /* The bootloader (V3.73C, read from its code and proven on a scope) programs each 512-byte sector as it
+     arrives. It ignores the start of the disk and the first 4 KB behind what was there before, without an
+     error, so a file can lose its head or be ignored whole. Harmless records in whole sectors go first:
+     whatever is ignored is ignored from those. Nothing may follow the end record. */
+  const FILLER = (":020000040800F2\r\n".repeat(19) + ":0400000508000000EF\r\n".repeat(9)).repeat(32);
+  function updateFile(bytes) {
+    const lines = new TextDecoder().decode(bytes).toUpperCase().split(/\s+/).filter(Boolean);
+    const end = lines.findIndex((l) => l.slice(7, 9) === "01");
+    return new TextEncoder().encode(FILLER + lines.slice(0, end + 1).join("\r\n") + "\r\n");
+  }
+  /* The scope renames DS213.HEX: .RDY means no error so far, .ERR an error, .NOT a wrong address. The disk drops out for a moment
+     when it does, so a failed look only means "look again". */
+  async function updateResult(dir, wait = 20000) {
     for (const until = Date.now() + wait; ;) {
-      const names = [];
-      for await (const [name] of dir.entries()) names.push(name.toUpperCase());
-      if (names.some((n) => n.endsWith(".ERR"))) return "rejected";
-      if (names.some((n) => n.endsWith(".RDY"))) return "accepted";
+      try {
+        for await (const [name] of dir.entries()) {
+          if (/^DS213\.(ERR|NOT)$/i.test(name)) return "rejected";
+          if (/^DS213\.RDY$/i.test(name)) return "accepted";
+        }
+      } catch (_) { /* gone for now */ }
       if (Date.now() >= until) return "unknown";
       await new Promise((next) => setTimeout(next, 250));
     }
   }
-  async function writeFirmware(dir, bytes, backedUp, wait) {
+  /* The firmware goes in a file whose name starts with _ : the bootloader leaves such names alone, also the
+     browser's temporary copy, so nothing interrupts the data. Then one sector that starts with a line feed: the
+     bootloader takes that only right behind the end record, so a firmware that is not there yet is an error.
+     An empty DS213.HEX then asks for the result.
+     Programming takes about 55 bytes per ms; much faster means the data did not reach the chip. */
+  async function writeFirmware(dir, bytes, backedUp, wait = 20000, fastest = 150) {
     const disk = await checkUpdateDisk(dir, backedUp);
     if (!disk.ok) throw new Error(disk.why);
     parseHex(bytes);
-    await write(dir, OUT_NAME, bytes);
+    const data = updateFile(bytes), start = Date.now();
+    await write(dir, "_" + OUT_NAME, data);
+    const tooFast = Date.now() - start < data.length / fastest;
     try {
-      return await updateResult(dir, wait);
-    } catch (_) {
-      return "unknown";                 /* the disk may already be gone */
-    }
+      await write(dir, "_END.HEX", new Uint8Array(512).fill(10));
+      await dir.getFileHandle(OUT_NAME, { create: true });
+    } catch (_) { /* the disk drops out as soon as it sees the name */ }
+    const result = await updateResult(dir, wait);
+    return result === "accepted" && tooFast ? "unknown" : result;
   }
 
   /* After the install: BACKUP.BIN made by the new firmware shows what is in the chip. */
@@ -222,7 +246,7 @@
 
   const api = { FLASH, FLASH_SIZE, APP, APP_END, SECTOR, FILE_SIZE, BOOT_SIZE, LICENCE_AT, OUT_NAME,
     crc32, sha256, hex8, parseHex, licenceOf, checkBackup, compareApp, listFiles, backUp,
-    checkUpdateDisk, writeFirmware, updateResult, verifyInstall, read, write };
+    checkUpdateDisk, updateFile, writeFirmware, updateResult, verifyInstall, read, write };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.DS213 = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
