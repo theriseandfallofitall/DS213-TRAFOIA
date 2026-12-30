@@ -24,7 +24,8 @@ dirs and `.icf` are dropped.
 
 | Topic | Page |
 |---|---|
-| Keys, screens, generator, decoder, GUI, LLM use | [`../docs/FEATURES.md`](../docs/FEATURES.md) |
+| Keys, screens, generator, decoder | [`../docs/using-the-scope.md`](../docs/using-the-scope.md) |
+| GUI, command line, LLM use | [`../docs/pc-tools.md`](../docs/pc-tools.md) |
 | Flashing, backup, MCP setup | [`../docs/INSTALL.md`](../docs/INSTALL.md) |
 | Hardware notes and limits (over-range, 10mV/20mV zero) | [`../docs/FINDINGS.md`](../docs/FINDINGS.md) |
 | Control commands and firmware internals | [`../CLAUDE.md`](../CLAUDE.md) |

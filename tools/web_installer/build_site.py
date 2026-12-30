@@ -18,8 +18,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 FACTORY = ROOT / "factory-images" / "DS213AppV1.28" / "DS213AppV1.28.hex"     # Miniware's own, unchanged
 FACTORY_SHA256 = "9db2215162f9dc39bc4b3fd22e1878e734275a51e34b2ae4a36ecce0e88166b7"
-SHOTS = ("classic", "bench-meter", "full-sweep", "channel-ledger", "shelf", "trigger", "decoder", "generator", "spectrum",
-         "device", "public-gui")
+SHOTS = re.findall(r'src="shots/([\w-]+)\.png"', (HERE / "index.html").read_text(encoding="utf-8"))
 PAGE = ("index.html", "style.css", "core.js", "fake.js", "app.js")
 
 

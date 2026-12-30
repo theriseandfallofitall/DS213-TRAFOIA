@@ -21,8 +21,8 @@ N = 4096
 class Bench(Scope):
     """The menu host plus a capture chip that hands out synthetic records."""
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, *build):
+        super().__init__(*build)
         self.records = (ctypes.c_uint8 * (2 * 4 * N)).in_dll(self.c, "Record")
         self.yn = [self.c.HostYn(ch) for ch in range(4)]
         self.put("Live", 1)

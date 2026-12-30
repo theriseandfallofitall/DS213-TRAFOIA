@@ -132,7 +132,7 @@ def _build_playwright_snippet(url: str, output: Path, wait_ms: int = 4000) -> st
             browser = p.chromium.launch(headless=True)
             errors = []
             try:
-                page = browser.new_page(viewport={"width": 1280, "height": 720})
+                page = browser.new_page(viewport={"width": 1280, "height": 840})
 
                 def _on_page_error(exc):
                     errors.append(str(exc))
@@ -181,7 +181,7 @@ def _build_playwright_snippet(url: str, output: Path, wait_ms: int = 4000) -> st
                 if errors:
                     raise RuntimeError("pageerror events during capture: " + " | ".join(errors))
 
-                page.screenshot(path=output, full_page=True)
+                page.screenshot(path=output)                  # the top part: the whole page is three times as tall
             finally:
                 browser.close()
         """

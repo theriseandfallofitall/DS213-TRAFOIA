@@ -20,7 +20,7 @@ pin map and image here assumes DS213 hardware.
   - `Program/APP/Decode.c` — on-device logic capture + UART/SPI/I2C decoders (K3 long-press modal);
     `SerialView.c` (UART slicer + history) and `UserFiles.c` (WAVE/LOGO parsers) are hardware-free and PC-tested.
   - `Program/APP/Analysis.c` — integer analysis engine (spectrum, persistence, XY, meter, maths, trend, RC, servo/NEC); hardware-free, PC-tested.
-  - `Program/APP/Views.c` — the full-screen views that draw it (`docs/FEATURES.md`, "Analysis views").
+  - `Program/APP/Views.c` — the full-screen views that draw it (`docs/using-the-scope.md`, "Analysis views").
   - `host/` — PC tools: `ds213ctl.py` (the `Scope` class + CLI), `gui.py` (browser scope),
     `mcp_factory.py` (LLM/MCP surface), `screenshot.py`, `bode.py` (gain against frequency, OUT into a circuit),
     `plot_csv.py` (plot a recorded
@@ -33,7 +33,7 @@ pin map and image here assumes DS213 hardware.
   `recovery/factory_ds213/`. Keep the zips **and** the extracted trees (tooling reads the latter).
 - `release/` — ready-to-use artifacts: `DS213_scope.hex`, `SHA256SUMS.txt`, `run-gui.sh`, `mcp.json`.
 - `docs/` — `DESIGN.md` (goal/rationale), `FINDINGS.md` (hardware, pinout, flash map, recovery,
-  status), `INSTALL.md` (flash + deps + MCP setup), `FEATURES.md` (annotated feature/patch tour),
+  status), `INSTALL.md` (flash + deps + MCP setup), `FEATURES.md` (picture tour), `using-the-scope.md`, `pc-tools.md`, `developer-notes.md`,
   `CREDITS.md`. Board schematic: `docs/DS213 V2.0_SCH.pdf`.
 
 ## Build / flash / test
@@ -218,7 +218,7 @@ and every reply is matched to its command (verb+args+seq) — a 2-ch GUI frame i
   the header. `TIM6_IRQHandler` belongs to `GenX.c`. Burst counting uses DMA1 channel 2, UART DMA1 channel 7.
   Limits are binding: `docs/research/hardware-limits.md`. Tests: `tools/checks/test_gen.py`.
 - **On-device protocol decode** (`Decode.c` + hardware-free `SerialView.c`): **hold Ch (K3) ~0.7 s** → a modal
-  screen, live on entry. User-facing keys and behaviour: `docs/FEATURES.md` section 2. Internals:
+  screen, live on entry. User-facing keys and behaviour: `docs/using-the-scope.md`, "Serial decoder". Internals:
   - `StreamArm`/`StreamPoll` never block. UART arms a falling-edge trigger at the line's measured midpoint with
     pre-trigger; after 1.5 s without a start bit it takes one untriggered look, so an idle or odd line is still
     measured and reported. The next capture is armed before the last one is decoded. SPI/I2C arm on a clock rise
@@ -234,7 +234,7 @@ and every reply is matched to its command (verb+args+seq) — a 2-ch GUI frame i
   - Hold Run saves the history (`SaveHistory`, text from `ConExport`) as `DECODnnn.TXT`; USB reconnects on leaving.
   - Tests: `tools/checks/test_serial_view.py` (PC) and `DTEST` (device).
 - **Files from the USB disk** (`UserDisk.c` reads, hardware-free `UserFiles.c` parses): `WAVE0-9.TXT` → `OUT=USER`,
-  `LOGO.BMP` → start-up picture. Formats: `docs/FEATURES.md` section 7. `BOOT.BMP` (exactly 256x64, 4 bpp,
+  `LOGO.BMP` → start-up picture. Formats: `docs/using-the-scope.md`. `BOOT.BMP` (exactly 256x64, 4 bpp,
   8310 bytes) → the bootloader's own picture at flash `0x0807D800`, shown at power-on and in DFU mode. Only `BootLogo.c`
   may write there, on `BOOTLOGO`; it touches those five pages and nothing else (`tools/checks/test_boot_logo.py`).
 - **SLOW time base**: `CtrlUpdate()` limits TIM to 20 ms/div in SLOW and keeps the old value in `SlowBackTim`.

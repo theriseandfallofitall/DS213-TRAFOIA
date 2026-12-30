@@ -20,12 +20,12 @@ W, H, SHELF_H = 400, 240, 102
 class Scope:
     """The firmware's menu, plot and header code on a simulated LCD."""
 
-    def __init__(self):
+    def __init__(self, more=(), flags=()):
         self.lib = HostLib(
-            "Shelf.c", "Settings.c", "Views.c", "Draw.c", "Layout.c", "Menu.c", "Process.c", "../PUBLIC/Func.c",
+            "Shelf.c", "Settings.c", "Views.c", "Draw.c", "Layout.c", "Menu.c", "Process.c", "../PUBLIC/Func.c", *more,
             os.path.join(HERE, "shelf_host.c"),
             flags=("-w", "-std=gnu11", "-fcommon", "-funsigned-char", "-D__SYS_H", "-D__BIOS_H", "-I", APP, "-I", os.path.join(APP, "../PUBLIC"),
-                   "-I", HERE, "-include", os.path.join(HERE, "shelf_host.h")))
+                   "-I", HERE, "-include", os.path.join(HERE, "shelf_host.h"), *flags))
         self.c = self.lib.c
         self.c.HostMessage.restype = self.c.HostViewText.restype = ctypes.c_char_p
         self.lcd = (ctypes.c_uint16 * (W * H)).in_dll(self.c, "Lcd")

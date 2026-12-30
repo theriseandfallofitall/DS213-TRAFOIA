@@ -77,4 +77,4 @@ It is refused while the decode screen is open on the scope; `scope_term_buffer` 
 3. Windows lists it with an error: unplug and replug USB.
 4. `error -71` on Linux: J-Link or SWD leads are still on the pads that USB shares. Remove them.
 
-Every command and limit: `CLAUDE.md` (Control channel), `docs/FEATURES.md`, `docs/research/hardware-limits.md`.
+Every command and limit: `CLAUDE.md` (Control channel), `docs/using-the-scope.md`, `docs/pc-tools.md`, `docs/research/hardware-limits.md`.
