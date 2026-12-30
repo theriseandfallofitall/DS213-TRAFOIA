@@ -172,6 +172,13 @@ Open with the View card (dial 1 picks, Ch opens). The View field also switches.
 | Change the backlight, wait 5 s, choose Restore settings, Ch. | "Restored. Restarting", then the scope restarts with the old backlight. |
 | Choose Restart for update, Ch. Write nothing. | A USB disk named DFU and the bootloader picture; the scope restarts by itself after about 26 s. |
 
+## Web installer
+
+| Step | You should see |
+|---|---|
+| Open the [installer page](https://theriseandfallofitall.github.io/DS213-TRAFOIA/) in Edge, then in Chrome on macOS and Linux. Follow its three steps. | "Installed", and revision 8 starts. |
+| Run `python DS213-TRAFOIA/host/flash_usb.py --backup-only` and compare `flash.bin` with `release/DS213_scope.hex`, or use *Check every byte afterwards* on the page. | No byte differs. The page's own message is not proof. |
+
 ## PC link
 
 | Step | You should see |

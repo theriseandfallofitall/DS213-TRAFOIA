@@ -26,7 +26,7 @@ case "${1:-swd}" in
   dfu)
     ./build.sh >/dev/null
     echo "Enter DFU (power off, hold Pause, power on), then run:"
-    echo "  $ROOT/../../recovery/dfuload/dfuload /dev/sdb cp $ROOT/build/DS213_GCC.hex"
+    echo "  $ROOT/../recovery/dfuload/dfuload /dev/sdb cp $ROOT/build/DS213_GCC.hex"
     echo "(no sudo needed once the udev rule is installed)"
     ;;
   *) echo "usage: flash.sh {swd|probe|dfu}"; exit 2 ;;

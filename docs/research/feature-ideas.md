@@ -1,4 +1,4 @@
-Generator and feature ideas for the DS213 firmware, best first in each table; effort S is days or less, M about a week or two, L longer (estimates, nothing built or tested).
+Generator and feature ideas for the DS213 firmware, best first in each table; effort S is days or less, M about a week or two, L longer (estimates made before any of it was built).
 The V2.0 schematic shows one output (Fout, fed by the DAC on PA4 through a unity buffer, or by the timer pin PA2) and no P1-P4 port connectors. Safety limits: [hardware-limits.md](hardware-limits.md).
 
 ## Signal generator

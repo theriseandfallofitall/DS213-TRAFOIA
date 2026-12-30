@@ -19,5 +19,6 @@ if (-not (Test-Path $jlink)) { Write-Error "J-Link not found at $jlink"; exit 1 
 if (-not (Test-Path $path))  { Write-Error "Script not found: $path"; exit 1 }
 
 Write-Host "Running $script via J-Link..." -ForegroundColor Cyan
-& $jlink -CommandFile $path -ExitOnError 1
+Push-Location $here    # the script names its files relative to this folder
+try { & $jlink -CommandFile $path -ExitOnError 1 } finally { Pop-Location }
 Write-Host "`nExit code: $LASTEXITCODE"

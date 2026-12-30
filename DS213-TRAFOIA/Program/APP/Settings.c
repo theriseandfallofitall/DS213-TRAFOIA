@@ -443,7 +443,7 @@ static void askDraw(void) {
     line(176, WHT, "Read them from BACKUP.BIN.");
     line(148, WHT, "Current settings are lost.");
     line(108, YEL, "K3 starts. K2 cancels.");
-    line(76, GRAY, "Then switch the scope off and on.");
+    line(76, GRAY, "The scope then restarts.");
   } else {
     line(220, YEL, "RESTART FOR UPDATE");
     line(176, WHT, "A USB disk named DFU appears.");

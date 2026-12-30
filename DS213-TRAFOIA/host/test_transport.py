@@ -2,6 +2,8 @@
 """Offline regressions for the DS213 mailbox transport."""
 import os
 import sys
+import tempfile
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
 import ds213ctl
@@ -150,7 +152,45 @@ def test_decode_selftest_parses_three_vector_mask():
     check("DTEST 7 is accepted", scope.decode_selftest() == 7)
 
 
+def test_boot_picture_goes_to_the_scope_disk_only():
+    """Linux: written to the scope's own mount, then unmounted, because raw control refuses a mounted disk."""
+    with tempfile.TemporaryDirectory() as top:
+        top = top.replace(os.sep, "/")
+        disk, other, table = f"{top}/my disk", f"{top}/other", f"{top}/mounts"
+        os.mkdir(disk)
+        os.mkdir(other)
+        with open(table, "w", encoding="ascii") as f:
+            f.write(f"/dev/sda1 {other} ext4 rw 0 0\n/dev/sdb {disk.replace(' ', chr(92) + '040')} vfat rw 0 0\n")
+        check("only this disk's mounts", ds213ctl.scope_mounts("/dev/sdb", table) == [("/dev/sdb", disk)])
+        mounts = ds213ctl.scope_mounts
+
+        def place(dev=None, drive=None, found="/dev/sdb", code=0, mounted=True):
+            with mock.patch.object(ds213ctl, "find_scope_disk", lambda: found), \
+                 mock.patch.object(ds213ctl, "scope_mounts", lambda d: mounts(d, table) if mounted else []), \
+                 mock.patch.object(ds213ctl.shutil, "which", lambda _name: "udisksctl"), \
+                 mock.patch.object(ds213ctl.subprocess, "run") as run:
+                run.return_value.returncode = code
+                try:
+                    return ds213ctl.place_boot_picture(dev, drive, b"picture"), run.call_args_list
+                except SystemExit as error:
+                    return str(error), run.call_args_list
+
+        for bad in ({"drive": other}, {"dev": "/dev/sda"}, {"found": None}, {"mounted": False},
+                    {"found": ["/dev/sdb", "/dev/sdc"]}):
+            text, calls = place(**bad)
+            check(f"refused {bad}", text.startswith("boot-logo: ") and not calls)
+            check(f"nothing written {bad}", not os.listdir(disk) and not os.listdir(other))
+        for good in ({}, {"drive": disk}, {"dev": "/dev/sdb"}):
+            dev, calls = place(**good)
+            check("returns the device", dev == "/dev/sdb")
+            check("unmounts it", calls[0].args[0] == ["udisksctl", "unmount", "-b", "/dev/sdb"])
+            with open(f"{disk}/BOOT.BMP", "rb") as f:
+                check("picture written", f.read() == b"picture")
+        check("a failed unmount is said", "could not be unmounted" in place(code=1)[0])
+
+
 if __name__ == "__main__":
+    test_boot_picture_goes_to_the_scope_disk_only()
     test_busy_long_command_is_not_resent()
     test_unsupported_command_has_specific_type()
     test_nav_lost_reply_is_not_resent()

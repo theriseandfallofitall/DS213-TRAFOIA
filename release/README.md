@@ -7,7 +7,7 @@ Ready-to-use bits for someone who just wants to flash and run. Full instructions
 |---|---|
 | `DS213_scope.hex` | The firmware image, revision 8. DFU-flash it (see below). |
 | `SHA256SUMS.txt` | Checksums of the hex and both pictures — `sha256sum -c SHA256SUMS.txt`. |
-| `BOOT.BMP` | The same look for the bootloader: shown at every power-on and in update mode. Install with revision 8 running: `python ../DS213-TRAFOIA/host/ds213ctl.py boot-logo BOOT.BMP` (Linux: add `--drive <mount folder>`). |
+| `BOOT.BMP` | The same look for the bootloader: shown at every power-on and in update mode. Install with revision 8 running: `python ../DS213-TRAFOIA/host/ds213ctl.py boot-logo BOOT.BMP` (on Linux with the disk mounted; the command unmounts it). |
 | `LOGO.BMP` | Start-up picture. Copy it to the top level of the scope's USB disk; delete it there for none. |
 | `run-gui.sh` | Launch the browser GUI in one command. |
 | `mcp.json` | Drop-in MCP server config (edit the two absolute paths). |

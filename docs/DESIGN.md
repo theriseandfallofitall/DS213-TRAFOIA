@@ -19,7 +19,7 @@ We have the **complete OEM source** for the factory app, V1.22 (archive
 `factory-images/DS213_APP_V1_22 code.zip`; working copy committed at `DS213-TRAFOIA/`) —
 `Program/APP/{Main,Menu,Sys,Draw,Process,Calibrat}.c`, BIOS/HW layer in `Program/PUBLIC/`,
 USB stack in `Program/MSD/`, a GCC `Makefile`, and linker `STM32F103VCT6_APP.ld`. Builds on this host with
-`arm-none-eabi-gcc 13.2.1` (already installed) → `.hex` for DFU to `0x08008000`.
+`arm-none-eabi-gcc 13.2.1` → `.hex` for DFU to `0x08008000`.
 
 This was chosen over the alternative custom-kernel route (reimplement the scope UI as a loadable ELF,
 build an `OSC::*` RPC stack, and fight the ELF loader / RAM ceiling / WebUSB enumeration): the factory
@@ -28,12 +28,12 @@ existing C setters, builds with `make`/GCC today, and flashes via the normal rev
 kernel route was prototyped and removed (recoverable from git history) — its WebUSB RPC never enumerated.
 
 Same hardware world either way: resident DFU bootloader at `0x08000000`,
-`__BiosInit @0x08000101` fills `HwDrvDef Hw` (`Main.c:80`). The factory app is the
+`__BiosInit @0x08000101` fills `HwDrvDef Hw` (`Main.c:89`). The factory app is the
 resident APP at `0x08008000` (linker `ROM ORIGIN=0x08008000, LEN=224K`).
 
 ## Architecture (Path FACTORY)
 
-The factory main loop is a clean cooperative `while(1)` (`Main.c:138`): update menu,
+The factory main loop is a clean cooperative `while(1)` (`Main.c:155`): update menu,
 sync display, handle keys/encoder. **Goal 2 = inject one `PollControl()` call into
 that loop** — it reads any pending host command, calls the existing setter, optionally
 streams samples back. The native scope keeps drawing every iteration (goal 1 + "see
