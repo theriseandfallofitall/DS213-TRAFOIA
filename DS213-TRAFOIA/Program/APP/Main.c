@@ -67,10 +67,17 @@
 #include "Sys.h"
 #include "DS213Bios.h"
 #include "Control.h"                                  // project: host/LLM control hook
+#include "Settings.h"
+#include "Views.h"
+#include "UserDisk.h"
+#include "Layout.h"
+#include "Shelf.h"
+volatile u8 MenuHeld;
 
 
 HwDrvDef  Hw;
 u8  APP_VERSION[12] = { "Ver 1.22" };
+u16 KeyLastPhysical, KeyPhysicalEventCount;
 u8  PwrDownSt = 0;
 
 /*******************************************************************************
@@ -101,21 +108,20 @@ void main(void)
   */
 /******************************************************************************/
   
-  DispStr(12*8, 90, WHT, CHAR, "Oscilloscope APP");
-  DispStr(29*8, 90, WHT, CHAR,  APP_VERSION );
-  
   Hw.pDevInit(USBDISK);
-  Hw.pDevInit(USB_DEV);
-  USB_Init();
   AppDiskInit();
   InitFatParam();
   CleanParamDir();                                 // project: purge stale PRM/BAK dir junk
+  if(!UserLogoShow()){                             // project: LOGO.BMP, else the stock text
+    DispStr(12*8, 90, WHT, CHAR, "Oscilloscope APP");
+    DispStr(29*8, 90, WHT, CHAR,  APP_VERSION );
+  }
 
   *Hw.pOut_nPD = 1;                                // ���� V- �� ADC
   Hw.pDevInit(SGNL_IN);                            // �ź�����ͨ����ʼ��
   Hw.pDevInit(SGNLOUT);                            // �ź����ͨ����ʼ��
   Hw.pDevInit(SO_ANLG);                            // �ź����Ϊģ���ź�
-  Hw.pDevInit(SO_DGTL);                            // �ź����Ϊ�����ź�
+  { extern void GenXBoot(void); GenXBoot(); }      // project: OUT off, no 1 kHz square
   FPGA_CtrlRW(A_C_CH, CHIP_RST);                   // FPGA #0 ģ�鸴λ
   FPGA_CtrlRW(B_D_CH, CHIP_RST);                   // FPGA #1 ģ�鸴λ
   SmplStart();                                     // FPGA ��ʼ��һ�ֲ���
@@ -124,7 +130,9 @@ void main(void)
   uc8 STR1[] = "Parameter record not found";
   uc8 STR2[] = "Reload parameter from disk";
   uc8* STR   = (LoadParam()) ? STR1 : STR2;        // ��ȡԤ�迪������
-  DispStr(12*8, 30, GRN, CHAR, (u8*)STR);          // ��ʾ��ȡ�����Ϣ
+  if(!UserLogoUp) DispStr(12*8, 30, GRN, CHAR, (u8*)STR);          // ��ʾ��ȡ�����Ϣ
+  SettingsInit();                                  // project: persistent display/channel settings
+  UserLogoEnd();                                   // project: hold the picture, then clear
   GenInit();                                       // project: assert gen state post-load
 
 //  if(STR == STR1){                                 // ��Ԥ�迪�����������ļ�
@@ -137,20 +145,65 @@ void main(void)
   *Hw.pBuz_Vol = Pop[SVOL].Val;                    // ���÷���������
   
   //****************************** ϵͳ��ѭ������ ******************************
+  /* project: connect to the PC last. Start-up reads the same SPI flash as the USB disk,
+     and a PC that asked too early gave up on the scope until it was replugged. */
+  Hw.pDevInit(USB_DEV);
+  USB_Init();
   KeyAct = 0;
+  KeyLastPhysical = 0;
+  KeyPhysicalEventCount = 0;
   while (1){
     PollControl();                                           // project: apply host/LLM config
     AutoSave();                                              // project: persist last-used settings
-    UpdtMainMenu();                                           //����������˵�
-    DispSync();                                               // ��ʾͬ������ 
-    if(PopUpdt){
+    if(SettingsIsOpen()){
+      if(SettingsIsShelf()) SettingsDraw();                  // writes only cards that changed
+      // Keep USB SET, post-calibration and decoder restores effective while menus own the LCD.
+      for(u32 i=0; i<ITEM_END; ++i) if(Menu[i].Flg & UPDT){
+        Menu[i].Flg &= ~UPDT;
+        if(!SettingsIsView() || ViewsTouched(i)) CtrlUpdate(i);
+      }
+      if(SettingsIsShelf()) DispSync();                      // the trace above the shelf stays live
+      else if(SettingsIsView()) ViewsRun();                  // project: a view captures for itself
+      else                  DispSyncCapture();
+    }
+    else { UpdtMainMenu(); DispSync(); }
+    if(PopUpdt && !SettingsIsOpen()){
       UpdtPopMenu();                                          // ���µ������˵�
       PopUpdt = 0;
     } 
     //============================== ��������ѭ�� ==============================
-    u16 Act = KeyAct & (ENCDBIT | K1_ACTn | K2_ACTn | K3_ACTn);
+    // Defer Menu until release so holding it only runs ZERO, never opens Settings.
+    static u8 menuPending;
+    u32 keyPrimask = __get_PRIMASK();
+    __disable_irq();
+    u16 keySnapshot = KeyAct;
     KeyAct = 0;
-    if(Act){                                                  // �а��������������
+    __set_PRIMASK(keyPrimask);
+    {
+      u16 physical = keySnapshot & (K1_ACTn | K2_ACTn | K3_ACTn | K4_ACTn);
+      if (physical) {
+        KeyLastPhysical = physical;
+        if (KeyPhysicalEventCount != 0xFFFFu) KeyPhysicalEventCount++;
+      }
+    }
+    u16 Act = keySnapshot & (ENCDBIT | K1_ACTn | K2_ACTn | K3_ACTn);
+    if(!SettingsIsOpen()){
+      if((Act & K2_ACTn) && (nKeySt & K4)){ MenuHeld = 0; menuPending = 1; Act &= ~K2_ACTn; }
+      if(menuPending && (keySnapshot & K2_ACTp)){
+        if(!MenuHeld) Act |= K2_ACTn;
+        menuPending = 0;
+      }
+    }
+    if(PauseTap(keySnapshot, SettingsIsOpen(), SysMillis())){   // project: tap Pause = trigger level and back
+      if(!PwrDownSt) TrigLevelJump(1);                        // in standby it only wakes the scope
+      Beep_mS(20);
+      if(Pop[SPDT].Val != 0) PD_Cnt = Pop[SPDT].Val*60;
+    }
+    if(SettingsIsOpen()) {
+      SettingsProcess(Act);
+      if (Act && Pop[SPDT].Val != 0) PD_Cnt = Pop[SPDT].Val * 60;
+    }
+    else if(Act){
       u32 Track = Menu[Item].Src;
       u32 Range = Menu[(Track == CH_A)? RNA : RNB].Val;
       u16 *pKn  = &Menu[Item].Val;
@@ -158,7 +211,7 @@ void main(void)
       if(Act & K1_ACTn){ 
         if(~nKeySt & K4){                                     // ��ס K4 ʱ�� K1
           u32 r = Snapshot();                                 // ���浱ǰ��Ļ��ͼ
-          RowPosi(Menu[TM2].X0, Menu[TM2].Y0);
+          MsgPosi();
           if(r == OK) AddStr(TXT2C, CHAR, " Saveing OK  ");
           else        AddStr(WARNG, CHAR, " Saveing Err ");
           Delay_mS(2000);
@@ -172,14 +225,14 @@ void main(void)
       if(Act & K2_ACTn){
         if(~nKeySt & K4){                                     // ��ס K4 ʱ�� K2
           u32 r = SaveParam();                                // ���浱ǰ���ò���
-          RowPosi(Menu[TM2].X0, Menu[TM2].Y0);
+          MsgPosi();
           if(r == OK) AddStr(TXT2C, CHAR, " File Saved  ");
           else        AddStr(WARNG, CHAR, " Save Error  ");
           Delay_mS(2000);
           Menu[TM2].Flg |= UPDT;                              // �ָ�TM2��ʾ��
         } else {                                              // �������� K2
-          PopHide = (PopHide) ? 0 : 1;                        // ��/�ر� ������
-          if(!PopHide) UpdtPopMenu();                         // ���µ������˵�
+          SettingsOpen();                                    // open the quick shelf
+          PopHide = 1;
         }
       }
       //~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ K3 Push ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -190,12 +243,16 @@ void main(void)
              which left the per-range Diff[] offsets uncalibrated -> the baseline
              jumps when you change V/div. Correction() itself needs no licence, so
              run it unconditionally: hold K4 + tap K3 to recalibrate. */
+          int calResult;
           RowPosi(12*8, 120);
           AddStr(TXT2C, CHAR, (u8*)"Correction");
-          Correction();                                       // recalibrate offsets
-          RowPosi(23*8, 120);
-          AddStr(TXT2C, CHAR, "Completed    ");
+          calResult = Correction();                           // recalibrate offsets
+          RowPosi(21*8, 120);
+          AddStr(calResult == 0 ? TXT2C : WARNG, CHAR,
+                 calResult == 0 ? (CalBadMaskA || CalBadMaskB ? "Calibration partial" : "Calibration OK")
+                                : "Calibration failed");
           Delay_mS(2000);
+          if(Layout) LayoutDirty();                           // project: text may lie outside the plot
         } else {                                              // �������� K3
           if(PopHide){                                        // ���˵��²���
             if(Item == V_T || Item == TRG){
@@ -208,14 +265,19 @@ void main(void)
               Menu[T_0].Src = Menu[Item].Src;
               Menu[T_0].Flg |= UPDT;
             } else if(Item == YNP || Item == TM1 || Item == TM2){
-              Menu[Item].Src += 1;
-              Menu[Item].Src &= 3;                            // ѡ�� CH A~D
+              for(u8 n = 0; n < 4; n++){                      // ѡ�� CH A~D
+                Menu[Item].Src = (Menu[Item].Src+1) & 3;
+                if(!MenuCellHidden(Item)) break;              // project: past hidden channels
+              }
               Menu[Item].Flg |= UPDT;
             } else if(Item == VM1 || Item == VM2 || Item == CAL){
-              Menu[Item].Src += 1;
-              Menu[Item].Src &= 1;                            // ѡ�� CH A/B
+              for(u8 n = 0; n < 4; n++){                      // ѡ�� CH A/B
+                Menu[Item].Src = (Menu[Item].Src+1) & 1;
+                if(!MenuCellHidden(Item)) break;              // project: past hidden channels
+              }
               Menu[Item].Flg |= UPDT;
             } else if(Item >= V_1 && Item <= T_2) Menu[Item].Flg ^= INVR;
+            else ChannelJump();                               // project: to the mode of the next channel
           } else PopProcess();                                // �������ڲ���
         }
       }
@@ -224,13 +286,15 @@ void main(void)
         u32 Inc   = (~nKeySt & K4) ? 10 : 1;                  // ��ס K4 ʱ���� *10
         if(PopHide){                                          // ���˵��µĲ���
           Menu[Item].Flg |= UPDT;  
-          if     (Item == V_T) pKn = &Vt[Track];
-          else if(Item == YNP) pKn = &Yn[Track];
+          if     (Item == YNP) pKn = &Yn[Track];
           else if(Item == CAL) pKn = &Diff[Track][Range];
           if((Item == VM1 || Item == VM2)&& *pKn == RMS){     // �뿪��Чֵ����ʱ
             Menu[T_1].Flg &= ~INVR, Menu[T_2].Flg &= ~INVR;   // ���� T1,T2 �α�
           }
-          if(Item != V_T || Track < CH_C){
+          if(Item == V_T) TrigLevelTurn(Act, Inc == 10, SysMillis());
+          else if(Item == CPA || Item == CPB || Item == T3S || Item == T4S)
+            *pKn = ChannelModeStep(Item, (Act & ENCD_1n) != 0);
+          else {
             if(Act & ENCD_1n) *pKn =IndxInc(*pKn, Inc, Item); // Indx+
             else              *pKn =IndxDec(*pKn, Inc, Item); // Indx-
           }
@@ -240,10 +304,6 @@ void main(void)
           }
           if(Item == FRQ){                                    // FRQ ����
             if(*pKn > 10 && !GEN_DGTL(Menu[OUT].Val)) *pKn = 10;
-          }
-          if(Item == SYN && *pKn == SLOW){                    // SYN ����
-            if(Menu[TIM].Val > 5 ) Menu[TIM].Val = 5; 
-            Menu[TIM].Flg |= UPDT;
           }
           if(Item == TIM && Menu[SYN].Val == SLOW){           // TIM ����
             if(*pKn > 5) *pKn = 5; 
@@ -258,7 +318,7 @@ void main(void)
       if(Act & ENCD_2p){
         Menu[Item].Flg |= FLSH;                               // ǰ������˸��־
         if(PopHide){                                          // ���˵��µĲ���
-          Item = (Item >= VM1) ? 0 : Item+1;                  // ��ǰ��+1
+          Item = LayoutNext(Item, 1);                         // project: in screen order                  // ��ǰ��+1
         } else {                                              // �������µĲ���
           Line = (Line == SPCL) ? 0 : Line+1;                 // ��ǰ��+1
           PopUpdt = 1;
@@ -268,7 +328,7 @@ void main(void)
       if(Act & ENCD_2n){
         Menu[Item].Flg |= FLSH;                               // ǰ������˸��־
         if(PopHide){                                          // ���˵��µĲ���
-          Item = (Item > 0) ? Item-1 : VM1;                   // ��ǰ��-1
+          Item = LayoutNext(Item, 0);                         // project: in screen order                   // ��ǰ��-1
         } else {                                              // �������µĲ���
           Line = (Line > 0) ? Line-1 : SPCL;                  // ��ǰ��-1
           PopUpdt = 1;
@@ -284,6 +344,7 @@ void main(void)
       
     }
     if(PD_Cnt == 0 && PwrDownEn && *Hw.pSt_Vin == 0){         // ����ʡ��״̬
+      { extern void GenXOff(void); GenXOff(); }               // project: OUT is off in standby
       Hw.pPowerDown(ENABLE);                                  // �͹��Ĺ���ģʽ
       *Hw.pPwm_Bkl = 0;                                       // �رձ���
       *Hw.pOut_Clr = 1;                                       // FPGA ʡ��״̬

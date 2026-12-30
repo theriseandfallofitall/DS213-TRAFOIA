@@ -12,6 +12,19 @@ u8  Clash;
 //u16 Cluster[3];
 //u32 DirAddr;
 FAT_ParamDef  FAT_Param;
+extern u32 SectorSize, SectorAmnt;
+
+/* Ordinary file clusters must stay below the reserved tail sectors. Cluster N
+   maps to disk LBA N+5 on this DS213 volume. */
+static u8 ClusterDataAddr(u16 Cluster, u32 *Addr)
+{
+    u32 lba;
+    if (Cluster < 2 || Cluster >= FAT_Param.FAT_END || SectorAmnt < 10) return 0;
+    lba = (u32)Cluster + 5;
+    if (lba >= SectorAmnt - 5 || lba >= SectorAmnt) return 0;
+    *Addr = FAT_Param.FILE_BASE + FAT_Param.SEC_LEN * ((u32)Cluster - 2);
+    return 1;
+}
 
 /*******************************************************************************
   
@@ -60,7 +73,8 @@ u8 NextCluster(u16 *pCluster)
 *******************************************************************************/
 u8 ReadFileSec(u8 *pBuffer, u16 *pCluster)
 {
-    u32 ReadAddr = FAT_Param.FILE_BASE + FAT_Param.SEC_LEN * (*pCluster - 2);
+    u32 ReadAddr;
+    if (!pCluster || !ClusterDataAddr(*pCluster, &ReadAddr)) return SEC_ERR;
 
 //  if (ReadDiskData(pBuffer, ReadAddr, FAT_Param.SEC_LEN) != OK) return SEC_ERR;
     ReadDiskData(pBuffer, ReadAddr, FAT_Param.SEC_LEN);
@@ -78,7 +92,8 @@ u8 ReadFileSec(u8 *pBuffer, u16 *pCluster)
 u8 ProgFileSec(u8 *pBuffer, u16 *pCluster)
 {
     u16 Tmp;
-    u32 ProgAddr = FAT_Param.FILE_BASE + FAT_Param.SEC_LEN * (*pCluster - 2);
+    u32 ProgAddr;
+    if (!pCluster || !ClusterDataAddr(*pCluster, &ProgAddr)) return OVER;
 //  if (ProgDiskPage(pBuffer, ProgAddr) != OK) return SEC_ERR;
     ProgDiskSect(pBuffer, ProgAddr);
     if (NextCluster(pCluster) != 0) return FAT_ERR;                 // 取下一个簇号
@@ -107,8 +122,10 @@ u8 SeekBlank(u8 *pBuffer, u16 *pCluster)
 
     *(pCluster + 1) = *pCluster;                                    // 保存当前簇号
 
-    for (*pCluster = 0; (*pCluster) < 4095; (*pCluster)++)
+    for (*pCluster = 2; (*pCluster) < FAT_Param.FAT_END; (*pCluster)++)
     {
+        u32 ignoredAddr;
+        if (!ClusterDataAddr(*pCluster, &ignoredAddr)) continue;
 //      if (ReadDiskData(Buffer, FAT_Param.FAT1_BASE + (*pCluster) + (*pCluster) / 2, 2) != 0) return SEC_ERR;
         ReadDiskData(Buffer, FAT_Param.FAT1_BASE + (*pCluster) + (*pCluster) / 2, 2);
         Tmp = ((*pCluster) & 1) ? ((*(u16 *)Buffer) >> 4) : ((*(u16 *)Buffer) & 0xFFF);
@@ -124,7 +141,8 @@ u8 SeekBlank(u8 *pBuffer, u16 *pCluster)
             Tmp_Flag = 0;
         }
     }
-    return OK;
+    *pCluster = *(pCluster + 1);
+    return OVER;
 }
 
 /*******************************************************************************

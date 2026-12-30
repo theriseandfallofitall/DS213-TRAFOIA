@@ -12,7 +12,11 @@
 #define __CONTROL_H
 
   void PollControl(void);                    // call once per main-loop iteration
-  void AutoSave(void);                        // debounced persist of last-used settings
+  void PollDisplayReads(void);
+  void PollModalControl(void);               // decode screen: read-only commands + DKEY
+  void AutoSave(void);
+  int  ControlAutoRun(void);
+  void ControlZeroRun(void);                        // debounced persist of last-used settings
 
   // MSD hooks (AppDisk.c). Return 1 if the sector access was a control command/
   // response (firmware must then NOT touch flash for it).

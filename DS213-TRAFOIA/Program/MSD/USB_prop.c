@@ -97,6 +97,7 @@ void MASS_Reset()
   // Set the device to response on default address
   SetDeviceAddress(0);
 
+  { extern void DiskTransferReset(void); DiskTransferReset(); }   // project
   bDeviceState = ATTACHED;
 
   CBW.dSignature = BOT_CBW_SIGNATURE;

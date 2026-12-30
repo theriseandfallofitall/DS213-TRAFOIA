@@ -3,6 +3,8 @@
 **Read [`CLAUDE.md`](./CLAUDE.md)** — the full working reference (layout, build/flash/test, the control
 command set, the mailbox-sector protocol, recovery/SWD gotchas). This file is just the entry point.
 
+- **To use the scope** (measure, generate, decode): `.claude/skills/ds213-control/SKILL.md`. **To build and flash it:**
+  `.claude/skills/ds213-flash/SKILL.md`. Read them even if your tool does not load skills by itself.
 - **DS213 ONLY** — never build or flash for DS203, LA104, or any other device.
 - The product is `DS213-TRAFOIA/` (OEM scope from source + a host control channel over a reserved
   USB-disk sector). It's self-contained. Build `build.sh`; verify with `host/selftest.py` (live) and

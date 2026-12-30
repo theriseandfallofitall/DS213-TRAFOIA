@@ -1,76 +1,63 @@
 ---
 name: ds213-flash
-description: Build the scope firmware and flash it to the DS213 over DFU, then verify on hardware. Use when the user asks to flash/reflash the scope, ship firmware, DFU-load a new build, or "build and flash the DS213". Covers the build → DFU-entry → dfuload → power-cycle → selftest loop and the J-Link-leads -71 gotcha. DS213 ONLY.
+description: Build the DS213 scope firmware, back the scope up, flash it over USB and prove it worked. Use when the user asks to flash, reflash, update or restore the scope, ship firmware, enter DFU mode, or "build and flash the DS213". On Windows with revision 8 installed no buttons are needed. DS213 ONLY.
 ---
 
-# ds213-flash — build, DFU-flash, verify the DS213
+# Build, flash and check the DS213
 
-The repeatable way to ship firmware in this repo. **DS213 ONLY** — never build/flash for DS203,
-LA104, or any other device. Canonical references: root `CLAUDE.md`, `DS213-TRAFOIA/README.md`,
-`docs/FINDINGS.md` ("Recovery / DFU notes").
+**DS213 only.** Never build or flash for DS203, LA104 or another device. Only the app area at `0x08008000` is written.
+Never write the bootloader, the FPGA image or, other than with `ds213ctl.py boot-logo`, the picture at `0x0807D800`.
 
-## What this does
+## Before you start
 
-`build.sh` → `build/DS213_GCC.hex` → DFU-load to the APP slot `0x08008000` → power-cycle → run
-`selftest.py` on the live device. The DFU bootloader at `0x08000000` is never touched, so a bad app
-flash is fully reversible (re-flash any APP `.hex`).
+- `arm-none-eabi-gcc` on PATH.
+- No J-Link or SWD leads on the scope: they share the USB lines and break USB (`error -71`).
+- USB power connected. Nothing else using the scope.
 
-## Hard prerequisites
+## 1. Build
 
-- **`arm-none-eabi-gcc`** on PATH (13.2.1 verified).
-- **Remove ALL J-Link / SWD flying leads from the scope before USB.** The SWD pads are the USB D+/D−
-  lines; stray leads corrupt enumeration (`descriptor read/64, error -71`). This is the #1 flash failure.
-- DFU **cannot** be entered from software. `RST`/`Scope.reboot()` reboots into the APP, not DFU — the
-  bootloader gates DFU on the physical Pause-at-power-on. **The user must hold a button.** Do not promise
-  a button-free flash.
+`DS213-TRAFOIA/build.sh` gives `DS213-TRAFOIA/build/DS213_GCC.hex`. If the build fails, stop: never flash an old hex.
 
-## Procedure
+## 2. Flash on Windows
 
-### 1. Build
 ```bash
-DS213-TRAFOIA/build.sh            # -> DS213-TRAFOIA/build/DS213_GCC.hex
+python DS213-TRAFOIA/host/flash_usb.py
 ```
-Stop here if the build fails — report the compiler error; do not attempt to flash a stale hex.
 
-### 2. Enter DFU mode (USER does this — instruct, then wait)
-Tell the user, verbatim:
-> Power the DS213 **off**. **Hold Pause** and power it **on**. It enumerates as a removable
-> "DFU Disk". (Remove any J-Link/SWD leads first.)
+It backs up the whole scope (about 12 minutes; `--no-backup` if there is already one), asks the running firmware to
+enter DFU mode, writes, waits for the restart and compares every byte. Success is the line `VERIFIED ... 0 differ`.
 
-### 3. Find the DFU disk
-Do not assume `/dev/sdb`. Identify the freshly-appeared removable disk:
+Revision 7, the factory firmware or an unknown bootloader cannot enter DFU mode by themselves. The tool then asks for
+the button. Tell the user:
+
+> Power the scope off. Hold **Pause** and power it on. A USB disk called DFU appears. When the tool says the write is
+> done, power it off and on again without buttons.
+
+## 2b. Flash on Linux
+
+1. Use the button, as above: there is then no time limit. (`ds213ctl.py dfu` also works, but the scope leaves update
+   mode by itself after about 26 s, too short to check the disk safely.)
+2. Find the disk that has just appeared: `lsblk -dno NAME,SIZE,RM,MODEL`. **If there is any doubt which one it is, ask.**
+   Writing to the wrong disk destroys it.
+3. `recovery/dfuload/dfuload /dev/sdX cp DS213-TRAFOIA/build/DS213_GCC.hex`
+
+## 3. Check
+
 ```bash
-lsblk -dno NAME,SIZE,RM,MODEL | grep -i ' 1 '    # RM=1 removable; the DFU disk is small (~8 MB)
+python DS213-TRAFOIA/host/test_wire.py      # no scope needed
+python DS213-TRAFOIA/host/selftest.py       # on the scope; OUT to CH A, or to CH B with --wire B
 ```
-Confirm the device node (e.g. `/dev/sdb`) with the user if more than one removable disk is present.
-Flashing the wrong block device is destructive — when unsure, ask.
 
-### 4. Flash
-```bash
-recovery/dfuload/dfuload /dev/sdb cp DS213-TRAFOIA/build/DS213_GCC.hex
-```
-(`dfuload` is built from source under `recovery/dfuload/`; build it there if missing.)
+The generator checks need a wire from OUT to CH A or CH B. Without it exactly those fail: say so. Report the result line as it is.
 
-### 5. Power-cycle (USER does this)
-> Power the DS213 off and on again (**no buttons**) — it boots the scope.
+## If it goes wrong
 
-### 6. Verify on hardware
-```bash
-python3 DS213-TRAFOIA/host/test_wire.py     # device-free wire format (fast sanity, exit 0/1)
-python3 DS213-TRAFOIA/host/selftest.py      # live HW regression (~75 assertions, exit 0/1)
-```
-`selftest.py` needs the generator OUT looped to CH A for the gen-signal assertions; without the
-loopback wire those specific checks fail as expected (environmental, not a firmware regression — say so).
-Report the PASS/FAIL line verbatim. No sudo needed once `host/99-ds213.rules` (udev) is installed.
+- Write cut short, or no scope: use the Pause button and flash again. The bootloader is untouched.
+- Windows shows the scope with an error: unplug and replug it.
+- Back to an earlier state: `flash_usb.py --restore <backup folder>`.
+- Factory firmware: `recovery/factory_ds213/FLASH_PROCEDURE.md`.
+- **Never do a full chip erase over SWD without a backup.** It removes the bootloader and this scope's licence number.
 
-## Recovery if it goes wrong
+Backups hold vendor code and that licence number. They stay in the git-ignored `recovery/device-backup/`: never publish them.
 
-A bad app flash is reversible (DFU never touches the bootloader): re-flash any APP `.hex` the same way,
-or run the full stock restore — `recovery/factory_ds213/FLASH_PROCEDURE.md`.
-
-## Rules
-
-- DS213 only. Never flash a DS203/LA104 image or linker layout.
-- Never flash an unbuilt or failed-build hex.
-- Confirm the block device before `dfuload cp` — it writes raw to the node.
-- The two button steps (DFU entry, power-cycle) are the user's; instruct and wait, don't fake them.
+To operate the scope, use the `ds213-control` skill.

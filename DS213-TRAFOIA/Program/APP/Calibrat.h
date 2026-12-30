@@ -5,7 +5,8 @@
 #define __CALIBRAT_H
 
 
-void Correction(void);
+u8 Correction(void);
+extern u16 CalBadMaskA, CalBadMaskB;
 
 #endif  
 

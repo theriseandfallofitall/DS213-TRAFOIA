@@ -8,6 +8,12 @@ check the "What else changes" column.
 Rules (`CLAUDE.md`, Repo layout): a move gets its rows here in the same commit, with every mention
 inside this repo already updated. Old paths in `docs/archive/` stay as written: that is history.
 
+## Revision 8: UART regression replaced
+
+| Old path | New path | What else changes |
+|---|---|---|
+| `tools/checks/test_uart_bursts.py` (retired) | `tools/checks/test_serial_view.py` | The UART slicer moved from `Decode.c` to `SerialView.c`; the burst-offset case is one of the new file's tests. |
+
 ## Public preparation: legacy recovery payload externalised
 
 | Old path | New path | What else changes |

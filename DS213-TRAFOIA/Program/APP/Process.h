@@ -28,6 +28,7 @@
   extern u16 RmsA, RmsB, MaxA, MaxB, MinA, MinB;
   
   void DispSync(void);
+  void DispSyncCapture(void);
   void CtrlUpdate(u8 Item); 
 
 #endif

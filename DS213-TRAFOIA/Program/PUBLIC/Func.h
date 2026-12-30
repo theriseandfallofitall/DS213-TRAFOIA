@@ -49,6 +49,7 @@
   void dectostr(u8 *nStr,u8* decpos, u32 Num);
   void Int32String(I32STR_RES *r, u32 n, u32 e);
   void Int32String_sign(I32STR_RES *r, s32 n);
+  void VoltageString(I32STR_RES *r, int64_t microvolts);
 
 #endif
 /********************************* END OF FILE ********************************/

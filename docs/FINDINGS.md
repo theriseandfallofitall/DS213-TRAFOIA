@@ -10,16 +10,15 @@ firmware is here; the live feature/gate detail is in `DS213-TRAFOIA/README.md`.
 channel** (`Program/APP/Control.c`) sets/reads every config item, captures waveforms, reads the scope's
 own measurements, drives position/trigger, and grabs a true device screenshot — live, while the screen
 keeps running. It rides a **reserved sector of the USB mass-storage disk** (no new USB descriptor → no
-enumeration risk). Verified on hardware: `host/selftest.py` ~75/75, device-free `host/test_wire.py`
-27/27. Both project goals (standalone scope + live LLM control), plus the PC GUI (`host/gui.py`), are
+enumeration risk). Verified on hardware: `host/selftest.py` 102/102 (revision 8, 2026-12-30), device-free
+`host/test_wire.py` 57/57. Both project goals (standalone scope + live LLM control), plus the PC GUI (`host/gui.py`), are
 met. Mailbox LBAs (8 MB / 4096-block disk): cmd `blkcount-3` (=2045), rsp `blkcount-4` (=2044) —
 firmware reports `SectorAmnt` as the LAST LBA, so the Linux block count = firmware `SectorAmnt + 1`.
 
 The standalone scope also gained **front-panel long-presses** (HW-verified 2026-06-13): hold **Run** =
 AUTO SET (autoscale + centre + trigger), hold **Menu** = ZERO ALL (tracks + cursors to default), hold
-**Ch** = UART/SPI/I2C protocol decode (modal logic analyser with a live "shell" terminal view + host
-log export; **hardened + HW-verified 2026-06-14** on a live 9600 UART counter decoded clean over USB,
-default baud 9600 + single-acquisition anti-skip; also drivable headlessly via `DDEC`/`scope_decode`).
+**Ch** = UART/SPI/I2C protocol decode (modal screen; also drivable headlessly via `DDEC`/`scope_decode`). The 2026-06-14 hardware
+check on a live 9600 UART counter was of the decoder that revision 8 replaced.
 See "Firmware internals" below, `DS213-TRAFOIA/README.md`, and the canonical decode description in
 `CLAUDE.md`.
 
@@ -40,8 +39,8 @@ probe** as two extra coupling stops `DC10`/`AC10` on `CPA`/`CPB` (`Val>=3` → s
 every measured voltage scale x10; display-only, calibration untouched — confirmed exactly ×10 on
 hardware), and a **SaveBuf/SaveCSV anti-freeze** bound on the FPGA buffer-full poll. The ADC-model
 parameter-table selection (V1.24/V1.26) was *not* reproduced: it needs the vendor's per-ADC
-`Diff[]`/`Gain[]`/`Slope[]` constants, absent from any source here. Live `selftest.py` = **75/75** with
-the generator OUT looped to CH A (the gen check now measures under DC — AC overshoot used to red 3 of
+`Diff[]`/`Gain[]`/`Slope[]` constants, absent from any source here. Live `selftest.py` passes in full with
+the generator OUT looped to CH A, or to CH B with `--wire B` (the gen check now measures under DC — AC overshoot used to red 3 of
 them); with no loopback wire the gen-signal assertions fail as expected (environmental, not firmware).
 
 The custom-kernel "llmshell" WebUSB-RPC line that was once carried as a fallback has been removed (it
@@ -55,13 +54,17 @@ never enumerated RPC on hardware); it is recoverable from git history if ever ne
 - **FPGA:** SRAM-based, drives ADC sampling/timebase. Reconfigured **every boot** from a bitstream in
   flash at `0x08070000`, by the resident bootloader routine `BiosInit @0x08000101` (the app calls it).
 - **Flash map:** DFU bootloader `0x08000000`, APP `0x08008000`, FPGA bitstream `0x08070000`
-  (size `0x0D800`), LOGO `0x0807D800`.
+  (size `0x0D800`), LOGO `0x0807D800`: a plain 256x64, 16-colour BMP (8310 bytes) in pages of its own. The bootloader draws
+  it at every power-on, before it chooses between the app and DFU mode, takes only palette and pixels from it and checks
+  nothing (read from the bootloader's own code, V3.73C). The FPGA image ends at `0x0807B6D8`.
 - **Screen:** 400×240 LCD; its GRAM is readable, which is what makes the true-screenshot path possible.
 
 ## Pinout (physical ↔ MCU)
 
-- **Digital ports P1–P4** (top side, 3.3 V): P1 = `PB10` (I2C SDA / UART RX default), P2 = `PB11`
-  (I2C SCL / UART TX), P3 = `PB8`, P4 = `PB9`.
+- **No spare digital ports.** An earlier version of this page listed P1–P4 on `PB10`, `PB11`, `PB8` and `PB9`.
+  The schematic shows no such connector, and driving those pins is harmful: `PB8` holds the power on, `PB9`
+  enables the ADC and the -3 V rail, `PB10` and `PB11` are FPGA lines. The only output is OUT (`PA4` DAC or
+  `PA2` timer). Limits: [research/hardware-limits.md](research/hardware-limits.md).
 - **Analog inputs:** CH1 (A, yellow) and CH2 (B, blue).
 - **SWD / USB (shared):** `SWD` pad = SWDIO = `PA13` (pin 72), `SWC` pad = SWCLK = `PA14` (pin 76).
   Tied to the USB data lines via `R59`/`R60` (USB D+ = PA13, D− = PA14) — see the SWD section below for
@@ -133,6 +136,11 @@ Non-obvious facts learned adding the front-panel AUTO SET:
   so it under-reads the swing. `AutoMinMax()` (`Control.c`) therefore takes **two** captures and keeps the
   second; without that, AutoSet's first sweep saw a small swing and picked too coarse a range until a
   second run. (The one-time DC→AC settle is a separate `AUTO_AC_mS` = 900 ms delay.)
+- **0.2 V/div and finer read about 1/30 of the signal on the test unit's CH A**, measured 2026-12-30 with OUT wired to
+  CH A: 100, 300 and 600 mVpp at 1 kHz, AC and DC coupled, all shrink alike, while 0.5 V/div and up are right. So it is
+  not only over-range (next item). **It is a hardware fault of this unit's CH A:** CH B reads the same signals correctly
+  from 1 V/div to 50 mV/div (measured the same day), the range code is unchanged from `main`, and CH A's two finest ranges
+  never calibrated (offset 0). These ranges use an input path of their own: S3, R51 and U1B are the parts to check.
 - **Over-range collapses small, it does not rail.** When the input Vpp exceeds the screen full-scale
   (`8 × V/div`), the analog front-end saturates and its output **collapses toward mid-scale** (small bumps
   near centre) instead of railing top/bottom — so VMAX−VMIN, and every Vpp built from it, reads a tiny

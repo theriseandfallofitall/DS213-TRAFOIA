@@ -80,13 +80,17 @@
 
   extern vu16 BeepCnt, Dly_mS, LED_Pwm;//, TestCnt
   extern u8   Flashing, PwrDownEn, DiskBuf[];
-  extern u16  Fps, nKeySt, KeyAct, Vsum; //SleepEn,
+  extern u16  Fps, nKeySt, Vsum; //SleepEn,
+  extern u16  KeyLastPhysical, KeyPhysicalEventCount;
+  extern volatile u16 KeyAct;
   extern vu8  LongKey;                 // project: long-press event (0=none, 1..4)
   extern uc16 Wait[];
   extern u32  SectorSize;
+  extern volatile u8 FpgaSpiFault;
 
   void DiskReset();
   
+  u32  SysMillis(void);                // project: free-running milliseconds
   void Beep_mS(u16 mS);
   void Delay_mS(vu32 mS);
   void USB_DevInit(void);

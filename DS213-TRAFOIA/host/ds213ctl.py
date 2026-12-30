@@ -10,10 +10,19 @@ back with no new USB interface. Pairs with Program/APP/Control.c.
   (firmware reports SectorAmnt as the LAST LBA -> Linux blkcount = SectorAmnt+1)
 
 Importable:  from ds213ctl import Scope;  s=Scope();  s.set("TIM",6);  s.get("TIM")
-CLI:         sudo ds213ctl.py set TIM 6 | get TIM | ping | --list
-(needs rw on the block device: run via sudo, or install the udev rule.)
+CLI:         ds213ctl.py set TIM 6 | get TIM | ping | --list
+(Linux needs rw access to the block device; Windows uses an exclusive locked volume.)
 """
-import argparse, fcntl, glob, mmap, os, sys, time
+import argparse, glob, mmap, os, sys, time
+try:
+    import fcntl
+except ImportError:  # native Windows has no fcntl; raw I/O lives in windows_disk
+    fcntl = None
+
+try:
+    import windows_disk
+except ImportError:
+    windows_disk = None
 
 ITEMS = {  # Menu.h umenu_itemu enum -> index
     "CPA":0,"RNA":1,"CPB":2,"RNB":3,"T3S":4,"T4S":5,"XNP":6,"V_T":7,"TRG":8,
@@ -23,8 +32,8 @@ ITEMS = {  # Menu.h umenu_itemu enum -> index
 # Named choices for every enumerated menu item (index == position in the list).
 # Mirrors the firmware string tables in Program/APP/Menu.c -- keep in lockstep.
 VALUES = {
-    "CPA": ["HIDE","DC","AC","DC10","AC10"],                # Ch A coupling (COUPLER[]; *10=x10 probe)
-    "CPB": ["HIDE","DC","AC","DC10","AC10"],                # Ch B coupling
+    "CPA": ["HIDE","DC","AC","DC10","AC10","DC100","AC100"],                # Ch A coupling (COUPLER[]; *10=x10 probe)
+    "CPB": ["HIDE","DC","AC","DC10","AC10","DC100","AC100"],                # Ch B coupling
     "RNA": ["10mV","20mV","50mV","0.1V","0.2V","0.5V",      # Ch A V/div (V_RANGE[])
             "1V","2V","5V","10V"],
     "RNB": ["10mV","20mV","50mV","0.1V","0.2V","0.5V",      # Ch B V/div
@@ -39,7 +48,7 @@ VALUES = {
             "500uS","200uS","100uS","50uS","20uS","10uS","5uS","2uS","1uS",
             "500nS","200nS","100nS"],                       # Timebase (T_BASE[])
     "OUT": ["SINE","TRIAN","SAW","SQR",                    # Gen wave (OUT_TYP[]; 3=square)
-            "PUL25","PUL75","NOISE","SWEEP"],              # project: 25/75% pulse, noise, sweep
+            "PUL25","PUL75","NOISE","SWEEP","USER"],       # project: pulses, noise, sweep, WAVEn.TXT
     "FRQ": ["10Hz","20Hz","50Hz","100Hz","200Hz","500Hz",  # Gen freq (FRQSTR[])
             "1KHz","2KHz","5KHz","10KHz","20KHz","50KHz",
             "0.1MHz","0.2MHz","0.5MHz","1MHz","2MHz","4MHz","6MHz","8MHz"],
@@ -54,14 +63,46 @@ VALUES = {
 # Per-item (min, max, kind) from the Menu[] table in Menu.c. kind: "enum" items map
 # their Val to VALUES above; "num" items are raw integers (positions/cursors/cal).
 ITEM_META = {
-    "CPA":(0,4,"enum"),  "RNA":(0,9,"enum"),  "CPB":(0,4,"enum"),  "RNB":(0,9,"enum"),
+    "CPA":(0,6,"enum"),  "RNA":(0,9,"enum"),  "CPB":(0,6,"enum"),  "RNB":(0,9,"enum"),
     "T3S":(0,7,"enum"),  "T4S":(0,5,"enum"),  "XNP":(0,123,"num"), "V_T":(5,195,"num"),
-    "TRG":(0,7,"enum"),  "SYN":(0,3,"enum"),  "TIM":(0,21,"enum"), "OUT":(0,7,"enum"),
+    "TRG":(0,7,"enum"),  "SYN":(0,3,"enum"),  "TIM":(0,21,"enum"), "OUT":(0,8,"enum"),
     "FRQ":(0,19,"enum"), "YNP":(5,195,"num"), "V_1":(2,198,"num"), "V_2":(2,198,"num"),
-    "T_0":(1,132,"num"), "T_1":(2,358,"num"), "T_2":(2,358,"num"), "CAL":(350,480,"num"),
+    "T_0":(1,132,"num"), "T_1":(2,358,"num"), "T_2":(2,358,"num"), "CAL":(256,768,"num"),
     "TM2":(0,5,"enum"),  "TM1":(0,5,"enum"),  "VM2":(0,7,"enum"),  "VM1":(0,7,"enum"),
     "RUN":(0,1,"enum"),  "BTY":(0,4,"num"),
 }
+# OUT choices that go through the DAC and stop at 20 kHz (FRQ index 10).
+ANALOG_OUT = tuple(VALUES["OUT"].index(n) for n in ("SINE", "TRIAN", "SAW", "NOISE", "USER"))
+THEMES = ("classic", "sunlight", "blue-amber")
+LAYOUTS = ("classic", "bench-meter", "full-sweep", "channel-ledger")
+VIEWS = ("none", "spectrum", "xy", "meter", "persist", "trend", "limits", "pulses", "rc-time")
+WAVE_STATES = ("ok", "not on the disk", "read error", "not understood", "no numbers in it", "too large")
+# Extra generator modes, parameters in the order GEN takes them. Mirrors MODE[] / PAR[] in GenX.c.
+GEN_MODES = {
+    "SQR": ("freq", "duty"), "SINE": ("freq", "amplitude", "offset"), "TRI": ("freq", "amplitude", "offset"),
+    "SAW": ("freq", "amplitude", "offset"), "USER": ("freq", "amplitude", "offset"),
+    "NOISE": ("freq", "amplitude", "offset"), "DC": ("offset",), "SERVO": ("pulse",), "PULSE": ("width",),
+    "BURST": ("freq", "count", "duty"), "SWEEP": ("freq", "stop", "time", "log", "amplitude", "offset"),
+    "AM": ("freq", "mod", "depth", "amplitude", "offset"), "FM": ("freq", "mod", "deviation", "amplitude", "offset"),
+    "TRACE": ("channel", "rate", "amplitude", "offset"), "UART": ("baud", "gap"),
+    "IR": ("address", "command", "repeat"),
+}
+GEN_PARAMS = {  # name: (min, max, default or None = must be given). Hz, %, mV, us (pulse, width), ms (time, gap)
+    "freq": (1, 8000000, None), "duty": (1, 99, 50), "amplitude": (0, 2600, 2600), "offset": (200, 2800, 1500),
+    "pulse": (500, 2500, None), "width": (1, 1000000, None), "count": (1, 359, None), "stop": (1, 20000, None),
+    "time": (10, 600000, None), "log": (0, 1, 1), "mod": (1, 10000, None), "depth": (0, 100, 50),
+    "deviation": (1, 19999, None), "channel": (0, 1, None), "rate": (0, 2777, 0), "baud": (600, 1000000, 9600),
+    "gap": (0, 5000, 0), "address": (0, 65535, None), "command": (0, 255, None), "repeat": (0, 1, 0),
+}
+GEN_FREQ_MAX = {"SQR": 8000000, "BURST": 1000000, "SWEEP": 20000, "AM": 20000, "FM": 20000}   # others 50 kHz
+GEN_NOTICE = "OUT: 0-3 V, inputs only, do not short"
+BOOT_LOGO = ("written", "this picture is there already", "no BOOT.BMP on the scope's USB disk",
+             "BOOT.BMP must be 256 x 64, 16 colours, uncompressed, exactly 8310 bytes",
+             "the disk could not be read reliably: try again", "these flash pages are write protected: nothing changed",
+             "the picture did not write correctly: try again. The scope works without it",
+             "this scope keeps something else beside the picture: nothing changed")
+DECODE_KEYS = {"K1": 1, "K2": 2, "K3": 3, "K4": 4, "UP": 5, "DOWN": 6, "PGUP": 7, "PGDN": 8,
+               "EXIT": 9, "SOURCE": 10, "VIEW": 11, "SAVE": 12}
 # Channels that scope_measure / Scope.measure can report (MEAS <ch>).
 MEAS_CH = {"A": 0, "B": 1, "CHA": 0, "CHB": 1, "0": 0, "1": 1}
 CMD_MAGIC = b"DS213CMD"
@@ -72,6 +113,31 @@ CAP_OFF = 128          # byte offset of the CAP binary payload in the rsp sector
 CAP_LEN = 360          # X_SIZE: one full on-screen channel trace
 NODATA  = 255          # Track[] sentinel: 0xFF = no sample at this column
 TRACKS  = {"CHA": 0, "CHB": 1, "TRK3": 2, "TRK4": 3}  # CAP trk index -> name
+
+
+def boot_picture(data):
+    """The bootloader's picture from a BOOT.BMP or from a backup of the whole flash."""
+    if len(data) == 0x80000:
+        data = data[0x7D800:0x7D800 + 8310]
+    if len(data) != 8310 or data[:2] != b"BM" or data[18:26] != bytes((0, 1, 0, 0, 64, 0, 0, 0)):
+        raise SystemExit("boot-logo: " + BOOT_LOGO[3])
+    return data
+
+
+class UnsupportedCommand(ValueError):
+    """Firmware explicitly replied ERR cmd/cap for a valid host operation."""
+
+
+class ScreenOpenError(ValueError):
+    """The link is fine, but a screen that is open on the scope does not allow the operation."""
+
+
+class DeviceBusyError(ConnectionError):
+    """Another application currently owns the exclusive device session."""
+
+
+def _is_ds213_model(model):
+    return model.strip().lower().replace("_", " ") == "8mb disk"
 
 
 def parse_cap_response(text, data):
@@ -88,6 +154,69 @@ def parse_cap_response(text, data):
     if CAP_OFF + ln > len(data):
         raise ValueError(f"payload {ln}B at off {CAP_OFF} exceeds sector {len(data)}")
     return trk, list(data[CAP_OFF:CAP_OFF + ln])
+
+
+def gen_command(mode, params=None, text=None, confirm=False):
+    """Build and check a GEN command (no device needed). Left-out parameters get their default."""
+    mode, params = str(mode).upper(), dict(params or {})
+    if mode in ("ON", "OFF", "FIRE"):
+        if params or text is not None:
+            raise ValueError(f"{mode} takes no parameters")
+        return f"GEN {mode}"
+    if mode not in GEN_MODES:
+        raise ValueError(f"generator mode must be one of ON, OFF, FIRE, {', '.join(GEN_MODES)}")
+    if (text is not None) != (mode == "UART"):
+        raise ValueError("UART needs a text, the other modes take none")
+    values = []
+    for name in GEN_MODES[mode]:
+        low, high, default = GEN_PARAMS[name]
+        if name == "freq":
+            high = GEN_FREQ_MAX.get(mode, 50000)
+        value = params.pop(name, None)
+        value = default if value is None else value
+        if value is None:
+            raise ValueError(f"{mode} needs {name}")
+        if name == "channel" and str(value).upper() in ("A", "B"):
+            value = "AB".index(str(value).upper())
+        number = int(value)
+        if number != float(value) or not low <= number <= high:
+            raise ValueError(f"{name} must be a whole number, {low} to {high}")
+        values.append(number)
+    if params:
+        raise ValueError(f"{mode} has no parameter {', '.join(params)} (it takes {', '.join(GEN_MODES[mode])})")
+    if mode == "SERVO":
+        if not confirm:
+            raise ValueError("SERVO can move a motor: check the wiring, then confirm")
+        values.append(1)
+    if mode == "UART":
+        data = text if isinstance(text, bytes) else str(text).encode()
+        if not 1 <= len(data) <= 40:
+            raise ValueError("the text must be 1 to 40 bytes")
+        values.append(data.hex())
+    return " ".join(["GEN", mode, *map(str, values)])
+
+
+def parse_gen_response(text):
+    """'GEN mode centi-Hz duty-permille low-mV high-mV extra busy' -> what OUT really carries."""
+    parts = text.split()
+    if len(parts) != 8 or parts[0] != "GEN":
+        raise ValueError(f"not a GEN response: {text!r}")
+    mode = parts[1]
+    freq, duty, low, high, extra, busy = map(int, parts[2:])
+    out = {"mode": "NORMAL" if mode == "ON" else mode, "output_on": mode != "OFF", "busy": bool(busy)}
+    if mode in ("ON", "OFF"):
+        return out
+    out.update(low_mv=low, high_mv=high)
+    if freq:
+        out["frequency_hz"] = freq / 100
+    if duty:
+        out["duty_percent"] = duty / 10
+    name = {"SERVO": "pulse_us", "PULSE": "width_ns", "BURST": "cycles", "UART": "baud", "IR": "nec_code"}.get(mode)
+    if name:
+        out[name] = extra
+    elif mode in ("AM", "FM", "SWEEP"):
+        out["stop_hz" if mode == "SWEEP" else "modulation_hz"] = extra / 100
+    return out
 
 
 def parse_meas_response(text, data):
@@ -107,16 +236,46 @@ def parse_meas_response(text, data):
         raise ValueError(f"payload {ln}B at off {CAP_OFF} exceeds sector {len(data)}")
     blob = data[CAP_OFF:CAP_OFF + ln].split(b"\0", 1)[0].decode("ascii", "replace")
     meas = {}
+    last_key = None
     for tok in blob.split():
         if "=" in tok:
             k, v = tok.split("=", 1)
             meas[k] = v
+            last_key = k
+        elif last_key is not None and tok in ("uV", "mV", "V", "kV", "Hz", "KHz", "MHz", "nS", "uS", "mS", "S", "%"):
+            # Older firmware padded numeric fields before appending the unit.
+            meas[last_key] += tok
     return ch, meas
+
+
+def probe_factor(coupling):
+    """Display attenuation multiplier; this does not change input ratings."""
+    if isinstance(coupling, str) and not coupling.isdigit():
+        name = coupling.upper()
+        if name not in VALUES["CPA"]:
+            raise ValueError("invalid coupling")
+        coupling = VALUES["CPA"].index(name)
+    coupling = int(coupling)
+    if not 0 <= coupling <= 6:
+        raise ValueError("coupling must be 0..6")
+    return 100 if coupling >= 5 else 10 if coupling >= 3 else 1
+
+
+def vdiv_label(range_index, coupling=2):
+    """Effective V/div label for the range and probe attenuation."""
+    range_index = int(range_index)
+    if not 0 <= range_index <= 9:
+        raise ValueError("range index must be 0..9")
+    labels = {1: VALUES["RNA"],
+              10: ["0.1V", "0.2V", "0.5V", "1V", "2V", "5V", "10V", "20V", "50V", "100V"],
+              100: ["1V", "2V", "5V", "10V", "20V", "50V", "100V", "200V", "500V", "1kV"]}
+    return labels[probe_factor(coupling)][range_index]
 
 
 def meas_value(s):
     """Best-effort numeric value of a 'valUNIT' measurement string in SI base units
-    (volts / hertz / seconds / percent). Returns None for the '----' void marker."""
+    (volts / hertz / seconds / percent). Missing units indicate overflow on
+    the DS213. Return None for these, unknown units and the '----' marker."""
     if not s or s.startswith("----"):
         return None
     num, unit, i = "", "", 0
@@ -127,11 +286,11 @@ def meas_value(s):
         v = float(num)
     except ValueError:
         return None
-    mult = {"uV": 1e-6, "mV": 1e-3, "V": 1.0,
+    mult = {"uV": 1e-6, "mV": 1e-3, "V": 1.0, "kV": 1e3,
             "Hz": 1.0, "KHz": 1e3, "MHz": 1e6,
             "nS": 1e-9, "uS": 1e-6, "mS": 1e-3, "S": 1.0,
-            "%": 1.0, "": 1.0}.get(unit.strip(), 1.0)
-    return v * mult
+            "%": 1.0}.get(unit.strip())
+    return None if mult is None else v * mult
 
 
 def _read(p):
@@ -141,12 +300,35 @@ def _read(p):
         return ""
 
 
+def _linux_usb_ids(block_name):
+    """Walk the resolved sysfs device ancestry to its USB device descriptor."""
+    path = os.path.realpath(f"/sys/block/{block_name}/device")
+    while path.startswith("/sys/"):
+        vid, pid = _read(os.path.join(path, "idVendor")), _read(os.path.join(path, "idProduct"))
+        if vid or pid:
+            return vid.lower(), pid.lower()
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    return "", ""
+
+
 def find_scope_disk():
+    if os.name == "nt":
+        if windows_disk is None:
+            return None
+        hits = windows_disk.find_candidates()
+        return hits[0] if len(hits) == 1 else (hits or None)
     hits = []
     for dev in sorted(glob.glob("/sys/block/sd*")):
         name = os.path.basename(dev)
         vendor = _read(f"{dev}/device/vendor"); model = _read(f"{dev}/device/model")
-        if "MiniWare" in vendor or "8MB" in model or "8MB" in vendor:
+        vid, pid = _linux_usb_ids(name)
+        bs, count, total = geometry(f"/dev/{name}")
+        if (vendor.strip() == "MiniWare" and _is_ds213_model(model) and
+                vid == "0483" and pid == "5720" and bs == 4096 and
+                count == 2048 and total == 8 * 1024 * 1024):
             hits.append(f"/dev/{name}")
     return hits[0] if len(hits) == 1 else (hits or None)
 
@@ -158,27 +340,61 @@ def geometry(dev):
     return bs, total // bs, total
 
 
+BACKUP_CODES = ("done", "BACKUP.BIN is already there (use --replace)", "not enough space: 520 KB needed",
+                "the disk's folder is full", "disk format not recognised", "the disk write failed its check",
+                "no BACKUP.BIN on the disk", "BACKUP.BIN has the wrong size", "BACKUP.BIN is not a good backup",
+                "BACKUP.BIN is damaged", "the saved settings are not usable", "the backup is from another scope",
+                "BACKUP.BIN is damaged on the disk", "the PC wrote to the disk during the backup: try again")
+
+
 class Scope:
+    _settle_item = 0                # Menu item the last idle check asked for
+
     def __init__(self, dev=None):
         dev = dev or find_scope_disk()
         if not dev:
-            raise SystemExit("scope disk not found; plug in & run the scope, or pass dev=/dev/sdX")
+            raise ConnectionError("scope disk not found; plug in & run the scope, or pass dev=")
         if isinstance(dev, list):
-            raise SystemExit(f"multiple candidate disks {dev}; pass dev=")
+            raise ConnectionError(f"multiple candidate disks {dev}; pass dev=")
         self.dev = dev
+        self._disk = None
+        if os.name == "nt":
+            if windows_disk is None:
+                raise ConnectionError("Windows raw disk support module unavailable")
+            try:
+                self._disk = windows_disk.WindowsDisk(dev)
+            except OSError as e:
+                if e.errno in (32, 33):
+                    raise DeviceBusyError("DS213 is busy in another host client; close the GUI or MCP session") from e
+                raise
+            self.bs, self.amnt = self._disk.bs, self._disk.amnt
+            self.cmd_off = (self.amnt - 3) * self.bs
+            self.rsp_off = (self.amnt - 4) * self.bs
+            self._poll = 0.004
+            self._dbuf = None
+            self._rfd = None
+            seq, _, _ = self._read_rsp_raw()
+            if seq is None:
+                self.close()
+                raise ConnectionError(f"refusing {dev}: response mailbox signature missing")
+            self._last_seq = seq
+            return
         self.bs, amnt, total = geometry(dev)
         name = os.path.basename(dev)
         vendor = _read(f"/sys/block/{name}/device/vendor"); model = _read(f"/sys/block/{name}/device/model")
         if total == 0 or total > MAX_DISK_BYTES:
-            raise SystemExit(f"refusing {dev}: size {total} not a small scope disk")
-        if "MiniWare" not in vendor and "8MB" not in model:
-            raise SystemExit(f"refusing {dev}: vendor/model '{vendor}/{model}' not the scope disk")
+            raise ConnectionError(f"refusing {dev}: size {total} not the exact DS213 geometry")
+        vid, pid = _linux_usb_ids(name)
+        if (self.bs != 4096 or amnt != 2048 or total != 8 * 1024 * 1024 or
+                vendor.strip() != "MiniWare" or not _is_ds213_model(model) or
+                vid != "0483" or pid != "5720"):
+            raise ConnectionError(f"refusing {dev}: vendor/model/geometry '{vendor}/{model}/{total}' not DS213")
         for line in _read("/proc/mounts").splitlines():
             src, mnt = (line.split() + ["", ""])[:2]
-            if src.startswith(dev) and mnt == "/":
-                raise SystemExit(f"refusing {dev}: mounted at / (system disk)")
+            if src == dev or src.startswith(dev):
+                raise ConnectionError(f"refusing {dev}: mounted at {mnt}; unmount it before raw control")
         if amnt < 5:
-            raise SystemExit(f"{dev}: blockcount {amnt} too small")
+            raise ConnectionError(f"{dev}: blockcount {amnt} too small")
         self.amnt = amnt
         self.cmd_off = (amnt - 3) * self.bs
         self.rsp_off = (amnt - 4) * self.bs
@@ -191,7 +407,18 @@ class Scope:
         # that is what reliably issues the command sector to the device rather
         # than letting the kernel coalesce it away (persistent/cached writes drop
         # ~1/3 of commands). A tracked sequence number skips the old pre-read.
+        if fcntl is None:
+            raise ConnectionError("POSIX disk locking is unavailable")
         self._dbuf = mmap.mmap(-1, self.bs)       # page-aligned (O_DIRECT needs it)
+        self._lockfd = os.open(self.dev, os.O_RDWR | os.O_SYNC)
+        try:
+            fcntl.flock(self._lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as e:
+            os.close(self._lockfd)
+            self._lockfd = None
+            if e.errno in (11, 13, 35):
+                raise DeviceBusyError("DS213 is busy in another host client; close the GUI or MCP session") from e
+            raise
         self._rfd = None
         try:
             self._rfd = os.open(self.dev, os.O_RDONLY | getattr(os, "O_DIRECT", 0o40000))
@@ -200,6 +427,9 @@ class Scope:
             if self._rfd is not None:
                 os.close(self._rfd); self._rfd = None
         seq, _, _ = self._read_rsp_raw()
+        if seq is None:
+            self.close()
+            raise ConnectionError(f"refusing {dev}: response mailbox signature missing")
         self._last_seq = seq if seq is not None else 0
 
     def close(self):
@@ -208,6 +438,31 @@ class Scope:
             try: os.close(fd)
             except OSError: pass
             self._rfd = None
+        lockfd = getattr(self, "_lockfd", None)
+        if lockfd is not None:
+            try:
+                os.close(lockfd)
+            except OSError:
+                pass
+            self._lockfd = None
+        buf = getattr(self, "_dbuf", None)
+        if buf is not None:
+            try:
+                buf.close()
+            except BufferError:
+                pass
+            self._dbuf = None
+        disk = getattr(self, "_disk", None)
+        if disk is not None:
+            disk.close()
+            self._disk = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, _typ, _value, _traceback):
+        self.close()
+        return False
 
     def __del__(self):
         self.close()
@@ -215,26 +470,41 @@ class Scope:
     def _write_cmd(self, text):
         payload = CMD_MAGIC + text.encode() + b"\0"
         if len(payload) > self.bs:
-            raise SystemExit("command too long for one sector")
+            raise ValueError("command too long for one sector")
         sector = payload + b"\0" * (self.bs - len(payload))
+        if self._disk is not None:
+            self._disk.write_sector(self.cmd_off, sector)
+            return
+        # Keep the session lock while issuing each Linux write on a fresh fd.
         fd = os.open(self.dev, os.O_RDWR | os.O_SYNC)
         try:
-            os.lseek(fd, self.cmd_off, os.SEEK_SET); os.write(fd, sector); os.fsync(fd)
+            if not os.path.samestat(os.fstat(fd), os.fstat(self._lockfd)):
+                raise ConnectionError("DS213 disk changed during session")
+            os.lseek(fd, self.cmd_off, os.SEEK_SET)
+            wrote = os.write(fd, sector)
+            if wrote != self.bs:
+                raise OSError(f"short command-sector write: {wrote}/{self.bs}")
+            os.fsync(fd)
         finally:
             os.close(fd)
 
     def _read_rsp_raw(self):
         """Return (seq, text, full_sector_bytes) or (None, None, b'')."""
-        if self._rfd is not None:                 # O_DIRECT fast path (reused fd)
-            os.preadv(self._rfd, [self._dbuf], self.rsp_off)
+        if self._disk is not None:
+            data = self._disk.read_sector(self.rsp_off)
+        elif self._rfd is not None:                 # O_DIRECT fast path (reused fd)
+            n = os.preadv(self._rfd, [self._dbuf], self.rsp_off)
+            if n != self.bs:
+                raise OSError(f"short response-sector read: {n}/{self.bs}")
             data = bytes(self._dbuf[:self.bs])
         else:                                     # fallback: flush cache, fresh read
             fd = os.open(self.dev, os.O_RDONLY)
             try:
-                try: fcntl.ioctl(fd, BLKFLSBUF)
-                except OSError: pass
+                fcntl.ioctl(fd, BLKFLSBUF)
                 os.lseek(fd, self.rsp_off, os.SEEK_SET)
                 data = os.read(fd, self.bs)
+                if len(data) != self.bs:
+                    raise OSError(f"short response-sector read: {len(data)}/{self.bs}")
             finally:
                 os.close(fd)
         if data[:8] != RSP_MAGIC:
@@ -273,29 +543,75 @@ class Scope:
         the command we sent -- so a stale or mismatched sector is never mistaken for
         our answer. `parse(txt, data)` post-processes; default returns the text.
         Raises ValueError on an ERR reply, TimeoutError if nothing valid arrives."""
+        parts0 = text.split()
+        single_shot = parts0[0] in ("AUTO", "CAL", "NAV", "FILE", "SCALE", "DKEY", "DMODE", "DFU", "GEN", "BACKUP", "RESTORE") or (
+            len(parts0) > 1 and parts0[0] == "PROBE" and parts0[1] == "ZERO")
+        if single_shot:
+            self._settle(text, timeout)
         base = self._last_seq
         self._write_cmd(text)
         deadline = time.monotonic() + timeout
-        resend_at = time.monotonic() + 0.25       # the USB MSD write is occasionally
+        resend_at = time.monotonic() + 0.25
+        accepted = False
         while time.monotonic() < deadline:        # coalesced away; re-issue until heard
             seq, txt, data = self._read_rsp_raw()
             if seq is not None and self._forward(base, seq):
                 if txt.startswith("ERR"):
                     self._last_seq = seq
-                    raise ValueError(f"{text!r} rejected by device: {txt!r}")
+                    if txt.split()[:2] in (["ERR", "cmd"], ["ERR", "cap"]):
+                        raise UnsupportedCommand(f"{text!r} unsupported by device: {txt!r}")
+                    kind = ScreenOpenError if txt.rstrip().endswith("is open") else ValueError
+                    raise kind(f"{text!r} rejected by device: {txt!r}")
+                parts = txt.split()
+                operation = text.split()[0]
+                if len(parts) >= 2 and parts[0] == "BUSY" and parts[1] == operation:
+                    self._last_seq = seq
+                    accepted = True
+                    base = seq
+                    resend_at = float("inf")
+                    time.sleep(self._poll)
+                    continue
                 if self._matches(txt, verb, args):
                     self._last_seq = seq
                     return parse(txt, data) if parse else txt
                 base = seq                       # advanced but not ours; move on
-            if time.monotonic() >= resend_at:
+            if not accepted and not single_shot and time.monotonic() >= resend_at:
                 self._write_cmd(text); resend_at = time.monotonic() + 0.25
             time.sleep(self._poll)
         raise TimeoutError(f"no valid {verb} response to {text!r} "
                            f"(is the matching firmware flashed?)")
 
+    def _settle(self, text, timeout=0):
+        """Wait until the scope is idle, before a command that is sent only once.
+
+        The scope drops a command that arrives while another one runs. A repeated command
+        can still run after its first reply, and some redraw the screen after replying. Each
+        try asks for a different item, so a late reply to an earlier try is not taken for
+        this one, and waits longer, so a slow scope is heard too."""
+        deadline = time.monotonic() + max(timeout, 5.0)
+        wait = 0.25
+        seq, _, _ = self._read_rsp_raw()                 # a reply nobody has read yet
+        if seq is not None and self._forward(self._last_seq, seq):
+            self._last_seq = seq
+        while time.monotonic() < deadline:
+            item = self._settle_item = (self._settle_item + 1) % 16
+            self._write_cmd(f"GET {item}")
+            next_try = min(deadline, time.monotonic() + wait)
+            while time.monotonic() < next_try:
+                seq, txt, _ = self._read_rsp_raw()
+                if seq is not None and self._forward(self._last_seq, seq):
+                    self._last_seq = seq
+                    if self._matches(txt, "VAL", [item]):
+                        return
+                    break                        # something else just ended: ask again now
+                time.sleep(self._poll)
+            wait = min(wait * 2, 1.0)
+        raise TimeoutError(f"the scope is busy or its PC link is off; {text!r} was not sent")
+
     def command(self, text, timeout=1.5):
         """Low-level send; accepts the next forward response (any verb). Prefer the
         typed helpers (get/set/capture/...) which also validate the echoed args."""
+        self._settle(text, timeout)
         base = self._last_seq
         self._write_cmd(text)
         deadline = time.monotonic() + timeout
@@ -310,10 +626,345 @@ class Scope:
     def ping(self):
         return self._exchange("PING", "PONG")
 
-    def get(self, item):
+    def decode_selftest(self, timeout=2.0):
+        """Run the firmware's deterministic UART/SPI/I2C decoder vectors.
+
+        The response is a bit mask: bit 0 UART, bit 1 SPI, and bit 2 I2C.
+        A value of 7 means all three corrected decoder vectors passed.
+        """
+        def parse(text, _data):
+            parts = text.split()
+            if len(parts) != 2 or parts[0] != "DTEST":
+                raise ValueError(f"malformed DTEST response {text!r}")
+            value = int(parts[1], 10)
+            if not 0 <= value <= 7:
+                raise ValueError(f"DTEST result outside 3-bit mask: {value}")
+            return value
+        return self._exchange("DTEST", "DTEST", timeout=timeout, parse=parse)
+
+    def version(self, timeout=1.5):
+        """Return the firmware's small VER identity response."""
+        return self._exchange("VER", "VER", timeout=timeout)
+
+    def text_size(self, size=None, timeout=1.5):
+        """Read FONT, or set FONT to 0/1 and return the acknowledged effective size."""
+        if size is None:
+            return self._exchange("FONT", "FONT", timeout=timeout,
+                                  parse=lambda t, d: int(t.split()[1]))
+        size = int(size)
+        if size not in (0, 1):
+            raise ValueError("text size must be 0 or 1")
+        return self._exchange(f"FONT {size}", "OK", args=["FONT", size], timeout=timeout,
+                              parse=lambda t, d: int(t.split()[-1]))
+
+    def theme(self, name=None, timeout=2.0):
+        """Read the screen colour theme, or set it to a THEMES name or index."""
+        text = "THEME"
+        if name is not None:
+            index = THEMES.index(name.lower()) if str(name).lower() in THEMES else int(name)
+            if not 0 <= index < len(THEMES):
+                raise ValueError(f"theme must be one of {THEMES}")
+            text += f" {index}"
+        return self._exchange(text, "THEME", timeout=timeout,
+                              parse=lambda t, d: THEMES[int(t.split()[1])])
+
+    def layout(self, name=None, timeout=2.0):
+        """Read the main-screen layout, or set it to a LAYOUTS name or index."""
+        text = "LAYOUT"
+        if name is not None:
+            index = LAYOUTS.index(name.lower()) if str(name).lower() in LAYOUTS else int(name)
+            if not 0 <= index < len(LAYOUTS):
+                raise ValueError(f"layout must be one of {LAYOUTS}")
+            text += f" {index}"
+        return self._exchange(text, "LAYOUT", timeout=timeout,
+                              parse=lambda t, d: LAYOUTS[int(t.split()[1])])
+
+    def view(self, name=None, channel=None, time_div=None, timeout=2.0, wait=3.0):
+        """Read the analysis view on the scope's screen, or open one of VIEWS ("none" closes it).
+
+        channel A..D and time_div (a TIM name) are for the views that have those fields. After
+        opening, wait up to `wait` seconds for the first result. Returns {view, state, ready,
+        rate, input, note, values}; a value of "-----" means no result and `note` says why."""
+        text = "VIEW"
+        if name is None and (channel is not None or time_div is not None):
+            raise ValueError("give the view's name with a channel or time_div")
+        if name is not None:
+            if str(name).lower() not in VIEWS:
+                raise ValueError(f"view must be one of {VIEWS}")
+            text += f" {VIEWS.index(str(name).lower())}"
+            if channel is not None or time_div is not None:
+                if channel is not None and str(channel).upper() not in tuple("ABCD"):
+                    raise ValueError("channel must be A, B, C or D")
+                text += " -" if channel is None else f" {'ABCD'.index(str(channel).upper())}"
+            if time_div is not None:
+                times = [t.lower() for t in VALUES["TIM"]]
+                if str(time_div).lower() not in times:
+                    raise ValueError(f"time_div must be one of {VALUES['TIM']}")
+                text += f" {times.index(str(time_div).lower())}"
+
+        def parse(t, d):
+            size = int(t.split()[2])
+            rows = d[CAP_OFF:CAP_OFF + size].decode("ascii", "replace").splitlines()
+            if CAP_OFF + size > len(d):
+                raise ValueError(f"payload {size}B at off {CAP_OFF} exceeds sector {len(d)}")
+            found = dict(row.split("=", 1) for row in rows)
+            out = {"view": VIEWS[int(t.split()[1])]}
+            found.pop("view", None)
+            for key in ("state", "ready", "rate", "input", "note"):
+                if key in found:
+                    out[key] = found.pop(key)
+            if "ready" in out:
+                out["ready"] = out["ready"] == "1"
+                out["values"] = found
+            return out
+        result = self._exchange(text, "VIEW", timeout=timeout, parse=parse)
+        end = time.monotonic() + wait
+        while name is not None and result.get("ready") is False and time.monotonic() < end:
+            time.sleep(0.1)
+            result = self._exchange("VIEW", "VIEW", timeout=timeout, parse=parse)
+        return result
+
+    def boot_logo(self, timeout=20.0):
+        """Make BOOT.BMP on the scope's USB disk the bootloader's picture. Returns a BOOT_LOGO index."""
+        return self._exchange("BOOTLOGO", "BOOTLOGO", timeout=timeout, parse=lambda t, d: int(t.split()[1]))
+
+    def user_wave(self, number=None, timeout=10.0):
+        """Report the generator's user waveform, or (re)load WAVE<number>.TXT (0..9)."""
+        text = "WAVE"
+        if number is not None:
+            if not 0 <= int(number) <= 9:
+                raise ValueError("wave number must be 0..9")
+            text += f" {int(number)}"
+        def parse(reply, _data):
+            n, state, points = map(int, reply.split()[1:4])
+            return {"file": f"WAVE{n}.TXT", "ok": state == 0, "state": WAVE_STATES[state], "points": points}
+        return self._exchange(text, "WAVE", timeout=timeout, parse=parse)
+
+    def generator(self, mode=None, params=None, text=None, confirm=False, timeout=3.0):
+        """Drive OUT beyond the OUT / FRQ menu items, or report it (mode None).
+
+        mode: ON (the normal OUT / FRQ generator), OFF, FIRE (repeat a one-shot) or a GEN_MODES
+        name with its params. Returns what is really being sent. OUT is off at every start.
+        """
+        command = "GEN" if mode is None else gen_command(mode, params, text, confirm)
+        args = [command.split()[1]] if mode is not None and str(mode).upper() != "FIRE" else None
+        return self._exchange(command, "GEN", args=args, timeout=timeout,
+                              parse=lambda t, d: parse_gen_response(t))
+
+    def read_flash(self, start=0x08000000, length=0x8000):
+        """Read the chip's flash (512 KB from 0x08000000). Nothing is written."""
+        if start & 255 or not 0x08000000 <= start <= start + length <= 0x08080000:
+            raise ValueError("start must be a 256-byte step inside 0x08000000..0x08080000")
+        first = (start - 0x08000000) >> 8
+        parse = lambda t, d: bytes(d[CAP_OFF:CAP_OFF + 256])
+        data = b"".join(self._exchange(f"ROM {n}", "ROM", args=[n], parse=parse)
+                        for n in range(first, first + (length + 255) // 256))
+        return data[:length]
+
+    def enter_dfu(self, timeout=5.0):
+        """Restart in DFU mode without the Pause button. The scope comes back by itself
+        after about 26 s, with whatever firmware it then holds. Settings are saved first."""
+        return self._exchange("DFU", "OK", args=["DFU"], timeout=timeout)
+
+    def backup_to_disk(self, replace=False, timeout=180.0):
+        """Write BACKUP.BIN to the scope's own USB disk. Returns a BACKUP_CODES index."""
+        return self._exchange("BACKUP 1" if replace else "BACKUP", "BACKUP", timeout=timeout,
+                              parse=lambda t, d: int(t.split()[1]))
+
+    def restore_settings(self, timeout=60.0):
+        """Put back the settings sector from BACKUP.BIN. Restart the scope after a 0."""
+        return self._exchange("RESTORE", "RESTORE", timeout=timeout, parse=lambda t, d: int(t.split()[1]))
+
+    def decode_open(self, protocol="UART", timeout=2.0):
+        """Open the live decode screen on the device."""
+        proto = {"UART": 0, "SPI": 1, "I2C": 2}[str(protocol).upper()]
+        return self._exchange(f"DMODE {proto}", "OK", args=["DMODE", proto], timeout=timeout)
+
+    def decode_key(self, key, timeout=2.0):
+        """Press a key on the open decode screen: one of DECODE_KEYS."""
+        code = DECODE_KEYS[str(key).upper()]
+        return self._exchange(f"DKEY {code}", "OK", args=["DKEY", code], timeout=timeout)
+
+    def scale_channel(self, ch, timeout=20.0):
+        """Scale one visible analog channel; retain coupling, trigger and timebase."""
+        channel = self._probe_channel(ch)
+        def parse(text, _data):
+            fields = list(map(int, text.split()[1:]))
+            _, code, rng, position, span = fields
+            states = {0: "ok", 1: "cancelled", 2: "no_signal_or_clipped", 3: "timeout", 4: "hidden"}
+            return {"channel": "AB"[channel], "status": states.get(code, "error"),
+                    "error_code": code, "range_index": rng, "position": position, "yn": position,
+                    "span": span, "peak_span": span}
+        return self._exchange(f"SCALE {channel}", "SCALE", args=[channel], timeout=timeout, parse=parse)
+
+    def device_settings(self, backlight=None, volume=None, standby=None, timeout=2.0):
+        """Read device preferences; PC link is status-only to retain USB access."""
+        keys = ("backlight", "volume", "standby", "pc_link", "text_size")
+        parse = lambda t, d: dict(zip(keys, map(int, t.split()[1:])))
+        current = self._exchange("DEVICE", "DEVICE", timeout=timeout, parse=parse)
+        updates = {"backlight": backlight, "volume": volume, "standby": standby}
+        bounds = {"backlight": (10, 100), "volume": (0, 100), "standby": (0, 60)}
+        if all(value is None for value in updates.values()):
+            return current
+        for key, value in updates.items():
+            if value is not None:
+                value = int(value)
+                if not bounds[key][0] <= value <= bounds[key][1]:
+                    raise ValueError(f"{key} must be in {bounds[key]}")
+                current[key] = value
+        values = " ".join(str(current[key]) for key in updates)
+        return self._exchange(f"DEVICE {values}", "DEVICE", timeout=timeout, parse=parse)
+
+    def settings_page(self, page=1, timeout=2.0):
+        """Show page 1..9 (9 = quick shelf), or 0 to return to scope; no tool is activated."""
+        page = int(page)
+        if not 0 <= page <= 9:
+            raise ValueError("page must be 0..9")
+        return self._exchange(f"PAGE {page}", "PAGE", args=[page], timeout=timeout,
+                              parse=lambda t, d: int(t.split()[1]))
+
+    def settings_navigate(self, action, timeout=2.0):
+        """Guarded navigation; physical-only tools/outputs/confirmations stay guarded."""
+        action = str(action).upper()
+        if action not in ("UP", "DOWN", "SELECT", "BACK", "PLUS", "MINUS"):
+            raise ValueError("invalid navigation action")
+        return self._exchange(f"NAV {action}", "OK", args=["NAV"], timeout=timeout)
+
+    def cursors(self, v1=None, v2=None, t1=None, t2=None):
+        """Read/set cursor positions in scope pixels; voltage pixels are bottom-origin."""
+        updates = {"v1": v1, "v2": v2, "t1": t1, "t2": t2}
+        for name, value in updates.items():
+            maximum = 198 if name.startswith("v") else 358
+            if value is not None and not 2 <= int(value) <= maximum:
+                raise ValueError(f"{name} must be 2..{maximum}")
+        result = {}
+        for name, value in updates.items():
+            item = name[0].upper()+"_"+name[1]
+            if value is not None:
+                self.set(item, int(value))
+            result[name] = self.get(item)
+        return result
+
+    def file_action(self, action, number, overwrite=False, timeout=240.0):
+        """Run a numbered tool after verifying exclusive filesystem access.
+
+        A buffer save waits for a full 4096-sample capture: over two minutes at 1 s/div."""
+        actions = ("SAVE_WAVE", "LOAD_WAVE", "SAVE_BUFFER", "SAVE_CSV")
+        action = str(action).upper()
+        if action not in actions:
+            raise ValueError(f"action must be one of {actions}")
+        number = int(number)
+        if not 0 <= number <= 999:
+            raise ValueError("file number must be 0..999")
+        if os.name == "nt":
+            if not getattr(self._disk, "locked", False):
+                raise DeviceBusyError("file tools require an exclusively locked DS213 volume")
+        else:
+            # Check the disk and every partition by major:minor in mountinfo.
+            try:
+                disk = os.path.basename(os.path.realpath(self.dev))
+                devices = set()
+                with open(f"/sys/class/block/{disk}/dev", encoding="ascii") as stream:
+                    devices.add(stream.read().strip())
+                for name in os.listdir(f"/sys/class/block/{disk}"):
+                    if os.path.isfile(f"/sys/class/block/{disk}/{name}/partition"):
+                        with open(f"/sys/class/block/{disk}/{name}/dev", encoding="ascii") as stream:
+                            devices.add(stream.read().strip())
+                with open("/proc/self/mountinfo", encoding="utf-8") as stream:
+                    mounted = {line.split()[2] for line in stream if line.strip()}
+                if devices & mounted:
+                    raise DeviceBusyError("unmount DS213 filesystems before file tools")
+            except OSError as error:
+                raise DeviceBusyError("cannot verify DS213 filesystem is unmounted") from error
+        index = actions.index(action)
+        errors = {0: "OK", 1: "SEC_ERR", 2: "FAT_ERR", 3: "OVER", 4: "NOT_FOUND",
+                  5: "VER_ERR", 6: "SUM_ERR", 8: "RD_ERR", 9: "WR_ERR", 10: "DISK_ERR",
+                  16: "EXISTS", 17: "INVALID", 18: "OVERWRITE_UNSUPPORTED",
+                  20: "STOPPED", 21: "NO_TRIGGER"}
+        def parse(text, _data):
+            code = int(text.split()[3])
+            return {"action": action, "number": number, "status": "ok" if code == 0 else "error",
+                    "error_code": code, "error_name": errors.get(code, "UNKNOWN")}
+        return self._exchange(f"FILE {index} {number} {int(bool(overwrite))} 1", "FILE",
+                              args=[index, number], timeout=timeout, parse=parse)
+
+    @staticmethod
+    def _probe_channel(ch):
+        n = MEAS_CH[str(ch).upper()] if str(ch).upper() in MEAS_CH else int(ch)
+        if n not in (0, 1):
+            raise ValueError("probe channel must be A/0 or B/1")
+        return n
+
+    @staticmethod
+    def _probe_range(rng):
+        if isinstance(rng, str) and not rng.isdigit():
+            names = [name.upper() for name in VALUES["RNA"]]
+            if rng.upper() not in names:
+                raise ValueError(f"unknown probe range {rng!r}")
+            rng = names.index(rng.upper())
+        index = int(rng)
+        if not 0 <= index <= 9:
+            raise ValueError("probe range must be 0..9 (10mV through 10V)")
+        return index
+
+    def probe_get(self, ch, rng, timeout=2.0):
+        chn, ri = self._probe_channel(ch), self._probe_range(rng)
+        def parse(text, _data):
+            parts = text.split()
+            if len(parts) != 6 or parts[:1] != ["PROBE"]:
+                raise ValueError(f"malformed PROBE status response {text!r}")
+            if int(parts[1]) != chn or int(parts[2]) != ri:
+                raise ValueError(f"PROBE status did not match channel/range: {text!r}")
+            enabled, offset, noise = map(int, parts[3:6])
+            if enabled not in (0, 1) or not -128 <= offset <= 128 or not 0 <= noise <= 255:
+                raise ValueError(f"PROBE status field outside valid bounds: {text!r}")
+            return {"channel": chn, "range": ri, "enabled": bool(enabled),
+                    "offset_ticks": offset, "noise_pp_adc_counts": noise}
+        return self._exchange(f"PROBE GET {chn} {ri}", "PROBE", args=[chn, ri],
+                              timeout=timeout, parse=parse)
+
+    def probe_toggle(self, ch, enabled, timeout=2.0):
+        chn = self._probe_channel(ch)
+        op = "ON" if bool(enabled) else "OFF"
+        return self._exchange(f"PROBE {op} {chn}", "OK", args=["PROBE"], timeout=timeout)
+
+    def probe_reset(self, ch, timeout=2.0):
+        chn = self._probe_channel(ch)
+        return self._exchange(f"PROBE RESET {chn}", "OK", args=["PROBE"], timeout=timeout)
+
+    def probe_zero(self, ch, shorted_confirmed=False, timeout=20.0):
+        """Run the bounded one-shot calibration (up to 20 s worst case).
+
+        The user must confirm a shorted input before this command is sent.
+        """
+        chn = self._probe_channel(ch)
+        if shorted_confirmed is not True:
+            raise ValueError("probe zero requires explicit confirmation that the input is shorted")
+        def parse(text, _data):
+            parts = text.split()
+            if len(parts) not in (5, 6) or parts[:3] != ["OK", "PROBE", "ZERO"]:
+                raise ValueError(f"malformed PROBE ZERO response {text!r}")
+            if int(parts[3]) != chn:
+                raise ValueError(f"PROBE ZERO response channel mismatch: {text!r}")
+            noise = int(parts[4])
+            if not 0 <= noise <= 255:
+                raise ValueError(f"PROBE ZERO noise outside ADC range: {noise}")
+            skipped_mask = int(parts[5], 0) if len(parts) == 6 else 0
+            if not 0 <= skipped_mask < (1 << len(VALUES["RNA"])):
+                raise ValueError(f"PROBE ZERO skipped-range mask outside 10-bit range: {skipped_mask}")
+            skipped_ranges = [VALUES["RNA"][index]
+                              for index in range(len(VALUES["RNA"]))
+                              if skipped_mask & (1 << index)]
+            return {"channel": chn, "max_noise_pp_adc_counts": noise,
+                    "skipped_mask": skipped_mask, "skipped_ranges": skipped_ranges,
+                    "partial": bool(skipped_mask)}
+        return self._exchange(f"PROBE ZERO {chn}", "OK", args=["PROBE", "ZERO", chn],
+                              timeout=timeout, parse=parse)
+
+    def get(self, item, timeout=1.5):
         idx = item if isinstance(item, int) else ITEMS[item.upper()]
         return self._exchange(f"GET {idx}", "VAL", args=[idx],
-                              parse=lambda t, d: int(t.split()[2]))
+                              timeout=timeout, parse=lambda t, d: int(t.split()[2]))
 
     def set(self, item, val):
         idx = item if isinstance(item, int) else ITEMS[item.upper()]
@@ -341,12 +992,53 @@ class Scope:
 
         def parse(txt, data):
             ln = int(txt.split()[2])
-            if CAP_OFF + ln > len(data):
-                raise ValueError(f"CAPA payload {ln} exceeds sector {len(data)}")
+            if ln != 4 * CAP_LEN or CAP_OFF + ln > len(data):
+                raise ValueError(f"CAPA payload must be exactly {4 * CAP_LEN}, got {ln}")
             flat = list(data[CAP_OFF:CAP_OFF + ln])
-            return {names[i]: flat[i * CAP_LEN:(i + 1) * CAP_LEN]
-                    for i in range(ln // CAP_LEN)}
+            return {names[i]: flat[i * CAP_LEN:(i + 1) * CAP_LEN] for i in range(4)}
         return self._exchange("CAPA", "CPA", args=[4], timeout=timeout, parse=parse)
+
+    def capture_frame(self, timeout=2.5):
+        """Capture traces and frame metadata from one CAPA response when firmware
+        provides the appended fields, with a bounded legacy fallback."""
+        def parse(txt, data):
+            parts = txt.split()
+            if len(parts) < 3 or parts[0] != "CPA" or int(parts[1]) != 4 or int(parts[2]) != 4 * CAP_LEN:
+                raise ValueError(f"malformed CAPA frame header {txt!r}")
+            flat = list(data[CAP_OFF:CAP_OFF + 4 * CAP_LEN])
+            if len(flat) != 4 * CAP_LEN:
+                raise ValueError("incomplete CAPA frame")
+            tracks = {nm: flat[i * CAP_LEN:(i + 1) * CAP_LEN]
+                      for i, nm in enumerate(("CHA", "CHB", "TRK3", "TRK4"))}
+            if len(parts) >= 10:
+                vals = [int(v) for v in parts[3:10]]
+                menu = dict(zip(("RNA", "RNB", "TIM", "CPA", "CPB"), vals[:5]))
+                ypos = {"A": vals[5], "B": vals[6]}
+                frame = {"tracks": tracks, "menu": menu, "ypos": ypos}
+                if len(parts) >= 20:
+                    extra = ("T3S", "T4S", "OUT", "FRQ", "RUN", "TRG", "SYN")
+                    menu.update(zip(extra, map(int, parts[10:17])))
+                    source, va, vb = map(int, parts[17:20])
+                    frame["trigger"] = {"A": (va, source), "B": (vb, source)}
+                return frame
+            return {"tracks": tracks, "menu": None, "ypos": None}
+
+        deadline = time.monotonic() + timeout
+        packed = self._exchange("CAPA", "CPA", args=[4], timeout=timeout, parse=parse)
+        if packed["menu"] is not None:
+            return packed
+        menu = {}
+        for item in ("RNA", "RNB", "TIM", "CPA", "CPB"):
+            remain = deadline - time.monotonic()
+            if remain <= 0:
+                raise TimeoutError("CAPA metadata fallback exceeded frame deadline")
+            menu[item] = self.get(item, timeout=remain)
+        try:
+            ypos = {ch: self.get_position(ch, timeout=max(0.001, deadline - time.monotonic()))
+                    for ch in ("A", "B")}
+        except UnsupportedCommand:
+            ypos = {"A": None, "B": None}
+        return {"tracks": packed["tracks"], "menu": menu, "ypos": ypos}
 
     def screen_probe(self, timeout=2.0):
         """Probe whether the device's LCD GRAM can be read back (SCRN). Returns a
@@ -469,7 +1161,7 @@ class Scope:
             return bytes(d[CAP_OFF:CAP_OFF + n]).decode("ascii", "replace")
         return self._exchange("TBUF", "TBF", timeout=timeout, parse=parse)
 
-    def autoset(self, timeout=12.0):
+    def autoset(self, timeout=20.0):
         """Run the device's one-button AUTO SET (the firmware Correction()-style routine,
         same as a front-panel Run/K1 long-press): finds the live channel(s), picks the
         FINEST non-clipping V/div, centres each trace so no edge is clipped, auto-picks
@@ -488,18 +1180,27 @@ class Scope:
         DFU (the bootloader gates DFU on the physical Pause-at-power-on, so DFU can't be
         entered from software). Fire-and-forget: the device resets before replying, so
         there is no response -- re-`ping()` after ~3 s to confirm it's back."""
-        try:
-            self._write_cmd("RST")
-        except OSError:
-            pass
+        self._settle("RST")
+        self._write_cmd("RST")
         return "RST sent (device resets; re-ping to confirm)"
 
     def position(self, ch, val):
         """Set track <ch> vertical position Yn[ch] (5..195 px). ch: 'A'/'B'/0..3.
         This knob lives in Yn[], not a Menu item, so it is only reachable here --
         use it to move a trace on-screen (e.g. centre a DC-coupled square)."""
-        n = MEAS_CH[str(ch).upper()] if str(ch).upper() in MEAS_CH else int(ch)
+        n = "ABCD".index(str(ch).upper()) if str(ch).upper() in ("A", "B", "C", "D") else int(ch)
+        if n not in range(4):
+            raise ValueError("channel must be A/B/C/D or 0..3")
+        if not 5 <= int(val) <= 195:
+            raise ValueError("position must be 5..195")
         return self._exchange(f"YN {int(n)} {int(val)}", "OK", args=["YN", int(n)])
+
+    def get_position(self, ch, timeout=1.5):
+        n = "ABCD".index(str(ch).upper()) if str(ch).upper() in ("A", "B", "C", "D") else int(ch)
+        if n not in range(4):
+            raise ValueError("channel must be A/B/C/D or 0..3")
+        return self._exchange(f"GYN {int(n)}", "GYN", args=[int(n)], timeout=timeout,
+                              parse=lambda t, d: int(t.split()[2]))
 
     def trigger_level(self, ch, val):
         """Set track <ch> trigger level Vt[ch] (0..255) AND select <ch> as the
@@ -507,10 +1208,21 @@ class Scope:
         channel at a time (Menu[V_T].Src); this command makes <ch> that channel, so
         the level you set is the one that arms the trigger. Pair with TRG (edge
         type) + SYN mode. Vt[] is a side array (not a Menu item), so write-only."""
-        n = MEAS_CH[str(ch).upper()] if str(ch).upper() in MEAS_CH else int(ch)
+        n = "ABCD".index(str(ch).upper()) if str(ch).upper() in ("A", "B", "C", "D") else int(ch)
+        if n not in range(4):
+            raise ValueError("channel must be A/B/C/D or 0..3")
+        if not 0 <= int(val) <= 255:
+            raise ValueError("trigger level must be 0..255")
         return self._exchange(f"VT {int(n)} {int(val)}", "OK", args=["VT", int(n)])
 
-    def calibrate(self, timeout=40.0):
+    def get_trigger(self, ch, timeout=1.5):
+        n = "ABCD".index(str(ch).upper()) if str(ch).upper() in ("A", "B", "C", "D") else int(ch)
+        if n not in range(4):
+            raise ValueError("channel must be A/B/C/D or 0..3")
+        return self._exchange(f"GVT {int(n)}", "GVT", args=[int(n)], timeout=timeout,
+                              parse=lambda t, d: (int(t.split()[2]), int(t.split()[3])))
+
+    def calibrate(self, timeout=45.0):
         """Run the device's factory zero-offset auto-calibration (Correction()).
 
         Recomputes the per-range Diff[] offsets + Slope[] so the trace baseline no
@@ -540,38 +1252,63 @@ class Scope:
     # vertical ranges fine -> coarse (index into VALUES["RNA"]) for autoscale.
     _RANGES = ["0.2V", "0.5V", "1V", "2V", "5V", "10V"]
 
-    def autoscale(self, ch="A", coupling="AC", settle=1.2):
-        """Put a channel's trace fully on-screen so its measurements are valid.
+    def volts_per_division(self, ch):
+        """Read the effective scale, including the selected probe attenuation."""
+        channel = self._probe_channel(ch)
+        coupling = self.get("CPA" if channel == 0 else "CPB")
+        rng = self.get("RNA" if channel == 0 else "RNB")
+        factor = probe_factor(coupling)
+        base = (0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10)[rng]
+        return {"range_index": rng, "coupling": coupling, "probe_factor": factor,
+                "volts_per_division": base*factor, "label": vdiv_label(rng, coupling)}
 
-        The auto-measurements (Vmin/Vrms/Frq/Cyc/Duty) only read correctly when the
-        whole waveform is within the visible band; a clipped trace yields the
-        firmware's overflow marker and -- worse -- false edges that wreck the
-        frequency/duty reading. This sets the coupling (AC centres the trace) and
-        picks the finest V/div at which the measurement itself comes back clean
-        (Vmax AND Vmin are real voltages, not the bare overflow value). Returns the
-        chosen range name. ch: 'A'/'B' (or 0/1).
+    def autoscale(self, ch="A", coupling=None, settle=1.2):
+        """Scale one channel using firmware SCALE, preserving probe attenuation.
+
+        Default coupling=None (or KEEP) retains AC/DC and attenuation. Explicit
+        AC/DC changes coupling mode while retaining the current probe factor.
+        Returns the effective V/div label; raises on failure or older firmware.
         """
-        ch0 = (MEAS_CH[str(ch).upper()] == 0)
-        cpit, rnit, trk = ("CPA", "RNA", "CHA") if ch0 else ("CPB", "RNB", "CHB")
-        self.set(cpit, VALUES[cpit].index(coupling.upper()))
-        self.set("RUN", 1)
-
-        def clean(v):                                     # a real voltage, not overflow
-            return isinstance(v, str) and v.rstrip().endswith("V")
-
-        chosen = self._RANGES[-1]
-        for rng in self._RANGES:
-            self.set(rnit, VALUES[rnit].index(rng))
-            time.sleep(settle)                            # let AC baseline settle
-            self.capture(trk); time.sleep(0.3)            # flush one stale frame
-            chosen = rng
+        channel = self._probe_channel(ch)
+        cpit, rnit = ("CPA", "RNA") if channel == 0 else ("CPB", "RNB")
+        original_cp, original_range = self.get(cpit), self.get(rnit)
+        original_y = self.get_position(channel)
+        requested = original_cp
+        if coupling is not None and str(coupling).upper() != "KEEP":
+            mode = str(coupling).upper()
+            if mode not in ("AC", "DC", "AC10", "DC10", "AC100", "DC100"):
+                raise ValueError("coupling must be KEEP, AC or DC")
+            offset = {1: 0, 10: 2, 100: 4}[probe_factor(original_cp)]
+            requested = (2 if mode.startswith("AC") else 1)+offset
+        try:
+            if requested != original_cp:
+                self.set(cpit, requested)
+                time.sleep(max(0.0, float(settle)))
+            result = self.scale_channel(channel)
+            if result["status"] != "ok":
+                raise RuntimeError(f"autoscale failed: {result['status']}")
+            effective_cp = self.get(cpit)
+            effective_range = self.get(rnit)
+            if effective_cp != requested or effective_range != result["range_index"] or result["span"] < 6:
+                raise RuntimeError("autoscale result did not match effective device state")
+            return vdiv_label(effective_range, effective_cp)
+        except Exception as error:
+            failures = []
+            for restore in (lambda: self.set(cpit, original_cp),
+                            lambda: self.set(rnit, original_range),
+                            lambda: self.position(channel, original_y)):
+                try:
+                    restore()
+                except Exception as restore_error:
+                    failures.append(str(restore_error))
             try:
-                m = self.measure(ch)
-            except (TimeoutError, ValueError):
-                continue
-            if clean(m.get("Vmax")) and clean(m.get("Vmin")):
-                break                                     # on-screen + measurable
-        return chosen
+                if (self.get(cpit), self.get(rnit), self.get_position(channel)) != (original_cp, original_range, original_y):
+                    failures.append("restored state did not match the original state")
+            except Exception as restore_error:
+                failures.append(str(restore_error))
+            if failures:
+                raise RuntimeError(f"autoscale failed; rollback also failed: {'; '.join(failures)}") from error
+            raise
 
     def snapshot(self):
         """Grab everything needed to render a device-faithful screenshot: the
@@ -642,6 +1379,16 @@ def main():
     s.add_argument("ch", help="A/0 or B/1"); s.add_argument("range", type=int, help="0..9 (10mV..10V)")
     s = sub.add_parser("setdiff", help="set Diff[ch][range]=val 0..1023 and apply live (SDIF firmware)")
     s.add_argument("ch"); s.add_argument("range", type=int); s.add_argument("val", type=int)
+    pprobe = sub.add_parser("probe", help="probe offset/noise status and controlled zero/toggle/reset")
+    psub = pprobe.add_subparsers(dest="probe_action", required=True)
+    s = psub.add_parser("get", help="read one channel/range probe status")
+    s.add_argument("ch", help="A/0 or B/1"); s.add_argument("range", help="0..9 or a range name such as 1V")
+    for action in ("on", "off", "reset"):
+        s = psub.add_parser(action); s.add_argument("ch", help="A/0 or B/1")
+    s = psub.add_parser("zero", help="shorted-input zero/noise sample (single-shot)")
+    s.add_argument("ch", help="A/0 or B/1")
+    s.add_argument("--confirm-shorted", action="store_true", required=True,
+                   help="confirm the selected input is physically shorted")
     s = sub.add_parser("decode-log", help="fetch the last on-device protocol decode as text (DLOG firmware)")
     s.add_argument("-o", "--out", help="write the log to this file (default: stdout)")
     s = sub.add_parser("decode", help="run ONE headless protocol decode over USB (DDEC firmware)")
@@ -652,6 +1399,37 @@ def main():
     sub.add_parser("autoset", help="run firmware AUTO SET: auto V/div + time/div + centre + trigger (AUTO firmware)")
     sub.add_parser("zero", help="zero all traces + cursors to screen centre (ZERO firmware)")
     sub.add_parser("reboot", help="warm-reboot the app (RST; reboots into APP, not DFU)")
+    sub.add_parser("dtest", help="run synthetic UART/SPI/I2C decoder self-test (DTEST 7 = all pass)")
+    sub.add_parser("dfu", help="restart in DFU mode without the Pause button (back by itself in ~26 s)")
+    s = sub.add_parser("backup", help="read the chip's whole 512 KB flash into a file (read only)")
+    s.add_argument("file")
+    s = sub.add_parser("disk-backup", help="write BACKUP.BIN (flash and settings) to the scope's USB disk")
+    s.add_argument("--replace", action="store_true", help="overwrite an existing BACKUP.BIN")
+    s = sub.add_parser("boot-logo", help="replace the picture the bootloader shows at power-on and in update mode")
+    s.add_argument("file", nargs="?", help="a BOOT.BMP, or a 512 KB flash backup to put its picture back; "
+                                           "without it: the BOOT.BMP already on the scope's disk")
+    s.add_argument("--drive", help="where the scope's USB disk is mounted (found by itself on Windows)")
+    sub.add_parser("restore-settings", help="put the settings back from BACKUP.BIN on the scope, then restart it")
+    s = sub.add_parser("theme", help="read or set the screen colours")
+    s.add_argument("name", nargs="?", choices=THEMES)
+    s = sub.add_parser("layout", help="read or set the main-screen layout")
+    s.add_argument("name", nargs="?", choices=LAYOUTS)
+    s = sub.add_parser("view", help="read, open or close (none) an analysis view on the scope")
+    s.add_argument("name", nargs="?", choices=VIEWS)
+    s.add_argument("--ch", type=str.upper, choices=tuple("ABCD"))
+    s.add_argument("--time", help="time/div of the view, e.g. 1mS")
+    s = sub.add_parser("wave", help="report or load the generator file WAVE<n>.TXT")
+    s.add_argument("number", nargs="?", type=int)
+    s = sub.add_parser("gen", help="extra generator modes, on, off or fire; nothing = report what OUT carries",
+                       epilog="modes: " + "; ".join(f"{m} {' '.join(p)}" for m, p in GEN_MODES.items()))
+    s.add_argument("mode", nargs="?", type=str.upper, choices=("ON", "OFF", "FIRE", *GEN_MODES))
+    s.add_argument("values", nargs="*", help="in the order below, or name=value")
+    s.add_argument("--text", help="UART message, up to 40 bytes; \\r and \\n work")
+    s.add_argument("--confirm", action="store_true", help="SERVO: yes, the motor may move")
+    s = sub.add_parser("decode-screen", help="open the live decode screen on the device")
+    s.add_argument("--proto", default="UART", choices=("UART", "SPI", "I2C"))
+    s = sub.add_parser("decode-key", help="press a key on the open decode screen")
+    s.add_argument("key", type=str.upper, choices=tuple(DECODE_KEYS))
     sub.add_parser("ping")
     a = ap.parse_args()
 
@@ -661,10 +1439,19 @@ def main():
             print(f"  {it}:", ", ".join(f"{i}:{n}" for i, n in enumerate(names)))
         return
 
-    sc = Scope(a.dev)
+    try:
+        sc = Scope(a.dev)
+    except (OSError, ValueError) as e:
+        raise SystemExit(str(e))
     print(f"# {sc.dev} bs={sc.bs} blocks={sc.amnt} cmdLBA={sc.amnt-3} rspLBA={sc.amnt-4}")
     if a.cmd == "ping":
         print(sc.ping())
+    elif a.cmd == "dtest":
+        try:
+            result = sc.decode_selftest()
+        except (TimeoutError, ValueError) as e:
+            raise SystemExit(f"dtest failed: {e} (needs decoder self-test firmware)")
+        print(f"DTEST {result} ({'all UART/SPI/I2C vectors pass' if result == 7 else 'one or more vectors failed'})")
     elif a.cmd == "autoset":
         print("# AUTO SET (auto V/div + time/div + centre + trigger, ~few s)...")
         try:
@@ -676,8 +1463,82 @@ def main():
             print(sc.zero())
         except (TimeoutError, ValueError) as e:
             raise SystemExit(f"zero failed: {e}\n(needs the ZERO firmware flashed)")
+    elif a.cmd in ("theme", "layout", "wave", "decode-screen", "decode-key"):
+        try:
+            print(sc.theme(a.name) if a.cmd == "theme" else sc.layout(a.name) if a.cmd == "layout"
+                  else sc.user_wave(a.number) if a.cmd == "wave"
+                  else sc.decode_open(a.proto) if a.cmd == "decode-screen" else sc.decode_key(a.key))
+        except (TimeoutError, ValueError) as e:
+            raise SystemExit(f"{a.cmd} failed: {e}\n(needs revision 8 firmware)")
+    elif a.cmd == "gen":
+        try:
+            names = GEN_MODES.get(a.mode, ())
+            if len(a.values) > len(names):
+                raise ValueError(f"{a.mode} takes at most {len(names)} values")
+            params = dict(v.split("=", 1) if "=" in v else (n, v) for n, v in zip(names, a.values))
+            text = a.text and a.text.replace("\\r", "\r").replace("\\n", "\n")
+            result = sc.generator(a.mode, params, text, a.confirm)
+        except (TimeoutError, ValueError) as e:
+            raise SystemExit(f"gen failed: {e}")
+        print(" ".join(f"{k}={v}" for k, v in result.items()))
+        if a.mode in GEN_MODES:
+            print(f"# {GEN_NOTICE}")
+    elif a.cmd == "view":
+        try:
+            shown = sc.view(a.name, a.ch, a.time)
+        except (TimeoutError, ValueError) as e:
+            raise SystemExit(f"view failed: {e}\n(needs firmware with analysis views)")
+        for key, value in {**shown, **shown.pop("values", {})}.items():
+            if key != "values":
+                print(f"{key}: {value}")
+    elif a.cmd == "dfu":
+        print(sc.enter_dfu())
+        print("Start writing within 8 s: the scope restarts by itself, 17 s from now at the earliest. If a write is cut "
+              "off, power off, hold Pause, power on and write again.")
+    elif a.cmd == "backup":
+        with open(a.file, "wb") as out:
+            out.write(sc.read_flash(0x08000000, 0x80000))
+        print(f"# wrote {a.file}")
+    elif a.cmd == "boot-logo":
+        if a.file:
+            drive = a.drive or (sc.dev[-2:] + os.sep if sys.platform == "win32" else None)
+            if not drive:
+                raise SystemExit("boot-logo: give --drive, the folder where the scope's USB disk is mounted")
+            with open(a.file, "rb") as f:
+                picture = boot_picture(f.read())
+            sc.close()                             # Windows allows no new file while we hold the disk
+            with open(os.path.join(drive, "BOOT.BMP"), "wb") as out:
+                out.write(picture)
+                out.flush()
+                os.fsync(out.fileno())
+            sc = Scope(a.dev)
+        try:
+            code = sc.boot_logo()
+        except (TimeoutError, ValueError) as e:
+            raise SystemExit(f"boot-logo failed: {e}")
+        text = BOOT_LOGO[code] if code < len(BOOT_LOGO) else code
+        if code > 1:
+            raise SystemExit(f"boot-logo: {text}")
+        print(f"boot-logo: {text}. It shows from the next power-on.")
+    elif a.cmd in ("disk-backup", "restore-settings"):
+        try:
+            code = sc.backup_to_disk(a.replace) if a.cmd == "disk-backup" else sc.restore_settings()
+        except (TimeoutError, ValueError) as e:
+            raise SystemExit(f"{a.cmd} failed: {e}\n(needs firmware with the backup functions)")
+        if code:
+            raise SystemExit(f"{a.cmd}: {BACKUP_CODES[code] if code < len(BACKUP_CODES) else code}")
+        print("BACKUP.BIN written. The USB disk disconnects and comes back by itself." if a.cmd == "disk-backup"
+              else "Settings restored. The scope restarts now.")
+        if a.cmd == "restore-settings":
+            try:
+                sc.reboot()
+            except TimeoutError as e:
+                raise SystemExit(f"restart failed: {e}\nSwitch the scope off and on to use the restored settings.")
     elif a.cmd == "reboot":
-        print(sc.reboot())
+        try:
+            print(sc.reboot())
+        except TimeoutError as e:
+            raise SystemExit(f"reboot failed: {e}")
     elif a.cmd == "calibrate":
         print("# calibrating (zero-offset, ~15 s) -- leave inputs open/grounded...")
         try:
@@ -763,6 +1624,23 @@ def main():
             print(sc.set_diff(a.ch, a.range, a.val))
         except (TimeoutError, ValueError) as e:
             raise SystemExit(f"setdiff failed: {e}\n(needs the SDIF firmware flashed)")
+    elif a.cmd == "probe":
+        try:
+            if a.probe_action == "get":
+                result = sc.probe_get(a.ch, a.range)
+                result["range_label"] = VALUES["RNA"][result["range"]]
+                result["offset_unit"] = "DAC correction ticks"
+                result["noise_unit"] = "ADC counts peak-to-peak"
+                print(result)
+            elif a.probe_action == "zero":
+                result = sc.probe_zero(a.ch, shorted_confirmed=a.confirm_shorted)
+                print(f"zeroed channel {a.ch}; max noise {result['max_noise_pp_adc_counts']} ADC counts p-p")
+            elif a.probe_action == "reset":
+                print(sc.probe_reset(a.ch))
+            else:
+                print(sc.probe_toggle(a.ch, a.probe_action == "on"))
+        except (TimeoutError, ValueError) as e:
+            raise SystemExit(f"probe {a.probe_action} failed: {e} (needs probe-control firmware)")
     elif a.cmd == "decode-log":
         try:
             log = sc.decode_log()
