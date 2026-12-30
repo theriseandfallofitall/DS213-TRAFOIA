@@ -58,15 +58,40 @@
       return null;
     }
   }
-  /* The update disk: the scope renames what is written to .RDY, or .ERR if it is not good. */
-  function updateDisk(onAccept = () => {}) {
-    const dir = new MemDir("DFU_V3_73C0");
-    dir.closed = (file) => {
-      let ending = "RDY";
-      try { onAccept(DS.parseHex(file.bytes)); } catch (_) { ending = "ERR"; }
+  /* The update disk, with the real bootloader's habits: it ignores the first sectors of a file, reads the rest
+     as records from the start of a sector, renames a .HEX to .RDY when there was no error (also when it
+     ignored everything) and forgets the error. A browser writes a .HEX through a temporary file, which
+     only makes it start over. */
+  function updateDisk(onAccept = () => {}, skip = 8) {
+    const dir = new MemDir("DFU_V3_73C0"), plain = dir.getFileHandle.bind(dir);
+    let ending = "RDY", ended = false;
+    const rename = (file) => {
       dir.items.delete(file.name);
       file.name = file.name.replace(/\.[^.]*$/, "." + ending);
       dir.items.set(file.name, file);
+      ending = "RDY";
+      ended = false;
+    };
+    dir.closed = (file) => {
+      if (!file.name.startsWith("_")) return rename(file);
+      if (ended || file.name === "_END.HEX") {           /* only a line feed may follow the end record */
+        if (!ended || file.bytes[0] !== 10) ending = "ERR";
+        return undefined;
+      }
+      const taken = file.bytes.subarray(skip * 512);
+      if (!taken.length) return undefined;
+      try {
+        if (taken[0] !== 58) throw new Error("not a record");
+        const hex = DS.parseHex(taken);
+        ended = true;
+        onAccept(hex);
+      } catch (_) { ending = "ERR"; }
+      return undefined;
+    };
+    dir.getFileHandle = async (name, options = {}) => {
+      const fresh = !dir.items.has(name), file = await plain(name, options);
+      if (fresh && /^[^_].*\.HEX$/i.test(name)) setTimeout(() => dir.items.has(name) && !file.bytes.length && rename(file), 20);
+      return file;
     };
     return dir;
   }

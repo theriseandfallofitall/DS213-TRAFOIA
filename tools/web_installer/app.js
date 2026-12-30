@@ -6,7 +6,8 @@
   const demo = new URLSearchParams(location.search).has("demo");
   const able = demo || ("showDirectoryPicker" in window && window.isSecureContext && !!(window.crypto && crypto.subtle));
   const bench = demo ? Fake.bench() : null;
-  const state = { paused: !demo, firmware: null, factory: null, asked: null, scope: null, copy: null, busy: false };
+  const state = { firmware: null, factory: null, asked: null, scope: null, copy: null, busy: false,
+    wait: 20000, fastest: demo ? Infinity : undefined };
 
   /* the demo and the tests swap these for in-memory folders */
   const pickers = demo
@@ -29,10 +30,8 @@
     box.className = kind || "";
   }
   function refresh() {
-    $("paused").hidden = !state.paused;
-    $("verify").disabled = !able || state.busy || !state.firmware;
-    $("install").disabled = state.paused || $("verify").disabled;
-    $("factory").disabled = state.paused || !able || state.busy || !state.factory;
+    $("install").disabled = $("verify").disabled = !able || state.busy || !state.firmware;
+    $("factory").disabled = !able || state.busy || !state.factory;
     $("copy").disabled = !able || state.busy;
     $("download").disabled = !state.firmware;
     $("own-file").disabled = state.busy;
@@ -100,13 +99,13 @@
     }
     state.asked = null;
     say(box, "Installing. Leave the scope plugged in.", "note");
-    const result = await DS.writeFirmware(dir, firmware().bytes, files);
+    const result = await DS.writeFirmware(dir, firmware().bytes, files, state.wait, state.fastest);
     if (result === "rejected")
       say(box, "The scope refused the file. Open It did not work, under Help and more.", "bad");
     else if (result === "accepted")
       say(box, "Installed. Now switch the scope off and on.", "good");
     else
-      say(box, ["The file is written, but the disk did not confirm it.",
+      say(box, ["The file is written, but it is not certain that the scope took it. Check the version when it starts.",
         "Did you pick the small disk (about 2 MB) named DFU? Then switch the scope off and on.",
         "If it was the scope's normal 8 MB disk, nothing is installed: start again at step 1."], "note");
   }));

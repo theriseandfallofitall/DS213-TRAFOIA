@@ -122,7 +122,7 @@ class Page(unittest.TestCase):
 
     def test_a_refused_file_and_a_closed_picker(self):
         page = self.open()
-        page.evaluate("DS213App.pickers.dfu().then((d) => { d.spoil = (b) => b.subarray(0, 40); })")
+        page.evaluate("DS213App.pickers.dfu().then((d) => { d.spoil = (b) => { b[17000] ^= 1; return b; }; })")
         page.click("#install")
         expect(page.locator("#status")).to_contain_text("refused")
         page.evaluate("() => { DS213App.pickers.dfu = async () => { throw new DOMException('closed', 'AbortError'); }; }")
@@ -134,26 +134,15 @@ class Page(unittest.TestCase):
     def test_factory_firmware_goes_the_same_way(self):
         page = self.open("")
         expect(page.locator("#install")).to_have_text("Install revision 8")
-        page.evaluate("DS213App.state.paused = false; DS213App.refresh()")
+        page.evaluate("DS213App.state.fastest = Infinity; DS213App.refresh()")
         expect(page.locator("#factory")).to_be_enabled()
         page.evaluate("() => { window.disk = DS213Fake.updateDisk(); DS213App.pickers.dfu = async () => window.disk; }")
         page.click("#back summary")
         page.click("#factory")
         expect(page.locator("#factory-status")).to_contain_text("Installed")
         expect(page.locator("#status")).to_have_text("")
-        data = page.evaluate("Array.from(Array.from(window.disk.items.values())[0].bytes)")
-        self.assertEqual(bytes(data), build_site.FACTORY.read_bytes())
-        self.healthy()
-
-    def test_installing_is_switched_off(self):
-        page = self.open("")
-        expect(page.locator("#install")).to_have_text("Install revision 8")
-        expect(page.locator("#paused")).to_be_visible()
-        expect(page.locator("#install")).to_be_disabled()
-        expect(page.locator("#factory")).to_be_disabled()
-        page = self.open()
-        expect(page.locator("#paused")).to_be_hidden()
-        expect(page.locator("#install")).to_be_enabled()
+        data = page.evaluate("Array.from(window.disk.items.get('_DS213.HEX').bytes)")
+        self.assertEqual(bytes(data)[16384:], build_site.FACTORY.read_bytes())
         self.healthy()
 
     def test_every_feature_has_its_picture(self):
@@ -168,7 +157,7 @@ class Page(unittest.TestCase):
 
     def test_no_answer_is_not_called_installed(self):
         page = self.open()
-        page.evaluate("() => { window.disk = new DS213Fake.MemDir(''); DS213App.pickers.dfu = async () => window.disk; }")
+        page.evaluate("() => { window.disk = new DS213Fake.MemDir(''); DS213App.state.wait = 500; DS213App.pickers.dfu = async () => window.disk; }")
         page.click("#install")                                        # an empty nameless disk: asked first
         expect(page.locator("#status")).to_contain_text("Nothing was written")
         page.click("#back summary")
@@ -179,7 +168,7 @@ class Page(unittest.TestCase):
         expect(page.locator("#status")).to_contain_text("Nothing was written")
         page.click("#install")
         expect(page.locator("#own-file")).to_be_disabled()
-        expect(page.locator("#status")).to_contain_text("did not confirm")
+        expect(page.locator("#status")).to_contain_text("not certain")
         expect(page.locator("#status")).to_have_class("note")
         self.healthy()
 
