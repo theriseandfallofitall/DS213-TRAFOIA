@@ -136,7 +136,8 @@ python3 tools/web_installer/build_site.py     # -> tools/web_installer/site/ (gi
 ```
 
 Open `tools/web_installer/site/index.html`; add `?demo` to try it with no scope. The page carries
-`release/DS213_scope.hex` as it is at build time. To publish it, start the *Publish web installer*
+`release/DS213_scope.hex` as it is at build time. It is online at
+<https://theriseandfallofitall.github.io/DS213-TRAFOIA/>. To publish a new version, start the *Publish web installer*
 workflow by hand (`.github/workflows/pages.yml`); nothing publishes on push.
 
 Tried on a real scope on 2026-12-30 (Chrome on Windows, update mode by the Pause button): the page

@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-<a href="#install">Install</a> ·
+<a href="https://theriseandfallofitall.github.io/DS213-TRAFOIA/"><b>Install from the browser</b></a> ·
 <a href="docs/FEATURES.md">All features</a> ·
 <a href="#control-it-from-a-computer">Control from a computer</a> ·
 <a href="#docs">Docs</a> ·
@@ -45,7 +45,7 @@ Back up first, then pick one way. The bootloader is never touched, so a bad flas
 
 | Way | How |
 |---|---|
-| **In the browser** (Chrome or Edge) | Run `python3 tools/web_installer/build_site.py`, open `tools/web_installer/site/index.html` and press Install. It can also put Miniware's own firmware back (not yet tried on a scope). |
+| **In the browser** (Chrome or Edge) | **[Open the installer](https://theriseandfallofitall.github.io/DS213-TRAFOIA/)** and press Install. Nothing to download. It can also put Miniware's own firmware back (not yet tried on a scope). |
 | **Windows** | `python DS213-TRAFOIA/host/flash_usb.py release/DS213_scope.hex` backs up, flashes and checks every byte. |
 | **Linux** | Hold Pause while switching on, then `recovery/dfuload/dfuload /dev/sdX cp release/DS213_scope.hex` with the right device. |
 
