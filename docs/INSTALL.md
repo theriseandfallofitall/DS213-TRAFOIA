@@ -124,9 +124,9 @@ Revision 8 has three rows on the Device settings page (Menu, Browse, Device):
 
 ## Web installer
 
-`tools/web_installer/` is a page for desktop Chrome or Edge: one Install button writes the firmware file
-to the DFU disk. Folded below it: copy the scope's disk first, use another file, compare afterwards,
-or go back to Miniware's own firmware 1.28 (`factory-images/DS213AppV1.28`, built in unchanged; proven on a real scope). It also shows the features, with pictures from `docs/screenshots/`. A browser cannot read the chip or
+`tools/web_installer/` is a page for desktop Chrome or Edge: a button to back up the scope's disk, one that writes
+the firmware file to the DFU disk, and one that puts the [AI guide](pc-tools.md#the-ai-guide-on-the-scopes-disk) on the scope. Folded below: use another file, compare afterwards,
+or go back to Miniware's own firmware 1.28 (`factory-images/DS213AppV1.28`, built in unchanged; proven on a real scope). It also shows the features in a sliding gallery and in full, with pictures from `docs/screenshots/`. A browser cannot read the chip or
 raw disk sectors, so it cannot replace the backup `flash_usb.py` makes.
 
 ```bash

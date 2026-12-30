@@ -61,6 +61,7 @@ It is refused while the decode screen is open on the scope; `scope_term_buffer` 
 | Job | How |
 |---|---|
 | Spectrum, XY, meter, trend, pass/fail limits, servo or IR pulses, RC time | `scope_view(...)` opens it on the scope and returns its readings; close it with `none` |
+| Let the user work it by hand | `python DS213-TRAFOIA/host/gui.py`, then http://127.0.0.1:8213; your own commands wait until it is closed |
 | Gain against frequency | `python DS213-TRAFOIA/host/bode.py`: OUT to the circuit and CH A, circuit output to CH B |
 | Main screen, colours, text | `scope_layout`, `scope_theme`, `scope_text_size` |
 | Save on the scope's disk | `scope_file_action`; an existing number is refused, take another |

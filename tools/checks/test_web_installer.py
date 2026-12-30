@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "web_installer"))
 import build_site  # noqa: E402
+import make_ai_files  # noqa: E402  (build_site adds its folder)
 
 NODE = shutil.which("node")
 try:
@@ -39,12 +40,13 @@ class Site(unittest.TestCase):
             self.assertEqual(data, (ROOT / "release/DS213_scope.hex").read_bytes())
             page = (Path(tmp) / "index.html").read_text(encoding="utf-8")
             for name in re.findall(r'(?:src|href)="([^"]+)"', page):
-                self.assertTrue((Path(tmp) / name.partition("?")[0]).is_file(), name)
+                if not name.startswith("#"):
+                    self.assertTrue((Path(tmp) / name.partition("?")[0]).is_file(), name)
             text = (Path(tmp) / "factory.js").read_text()
             data = base64.b64decode(re.search(r'"base64": "([^"]+)"', text).group(1))
             self.assertEqual(data, build_site.FACTORY.read_bytes())
             for name in os.listdir(tmp):
-                if name not in ("firmware.js", "factory.js", "shots"):
+                if name not in ("firmware.js", "factory.js", "aifiles.js", "shots"):
                     self.assertNotRegex((Path(tmp) / name).read_text(encoding="utf-8"),
                                         r"https?://|fetch\(|XMLHttpRequest|sendBeacon|WebSocket", name)
 
@@ -96,7 +98,6 @@ class Page(unittest.TestCase):
 
     def test_copy_first_then_install_and_compare(self):
         page = self.open()
-        page.click("#keep summary")
         page.click("#copy")
         expect(page.locator("#copy")).to_contain_text("pick a folder")
         page.click("#copy")
@@ -133,7 +134,7 @@ class Page(unittest.TestCase):
 
     def test_factory_firmware_goes_the_same_way(self):
         page = self.open("")
-        expect(page.locator("#install")).to_have_text("Install revision 8")
+        expect(page.locator("#install")).to_have_attribute("title", "Installs revision 8")
         page.evaluate("DS213App.state.fastest = Infinity; DS213App.refresh()")
         expect(page.locator("#factory")).to_be_enabled()
         page.evaluate("() => { window.disk = DS213Fake.updateDisk(); DS213App.pickers.dfu = async () => window.disk; }")
@@ -143,6 +144,42 @@ class Page(unittest.TestCase):
         expect(page.locator("#status")).to_have_text("")
         data = page.evaluate("Array.from(window.disk.items.get('_DS213.HEX').bytes)")
         self.assertEqual(bytes(data)[16384:], build_site.FACTORY.read_bytes())
+        self.healthy()
+
+    def test_ai_guide_goes_on_the_scope(self):
+        page = self.open()
+        page.click("#ai")
+        expect(page.locator("#ai-status")).to_contain_text("read DS213AI.MD")
+        data = page.evaluate("DS213App.pickers.scope().then((d) => Array.from(d.items.get('DS213PC.ZIP').bytes))")
+        self.assertEqual(bytes(data), make_ai_files.build()["DS213PC.ZIP"])
+        page.evaluate("DS213App.pickers.scopeToWrite = DS213App.pickers.dest")
+        page.click("#ai")
+        expect(page.locator("#ai-status")).to_contain_text("Check that it is the scope's disk")
+        page.evaluate("DS213App.pickers.scopeToWrite = DS213App.pickers.dfu")
+        page.click("#ai")
+        expect(page.locator("#ai-status")).to_contain_text("DFU disk")
+        self.healthy()
+
+    def test_gallery_slides_and_order(self):
+        page = self.open()
+        top = lambda s: page.locator(s).bounding_box()["y"]
+        self.assertLess(top("#slides"), top("#copy"))
+        self.assertLess(top("#copy"), top("#install"))
+        slides = page.locator("#slides")
+        still = lambda: expect(slides).to_have_js_property("scrollLeft", 0)
+        expect(slides).not_to_have_js_property("scrollLeft", 0, timeout=6000)      # by itself
+        page.click("#play")
+        expect(page.locator("#play")).to_have_text("Play")
+        page.evaluate("document.querySelector('#slides').scrollTo({ left: 0, behavior: 'instant' })")
+        still()
+        page.click("#next-slide")
+        expect(slides).not_to_have_js_property("scrollLeft", 0)
+        page.click("#play")
+        expect(page.locator("#play")).to_have_text("Pause")
+        page.focus("#slides")
+        expect(page.locator("#play")).to_have_text("Play")
+        for image in page.locator("#slides img").all():
+            self.assertGreater(image.evaluate("(i) => i.naturalWidth"), 300)
         self.healthy()
 
     def test_every_feature_has_its_picture(self):
@@ -179,7 +216,7 @@ class Page(unittest.TestCase):
                                                    "buffer": b":00000001FF\n"}])
         expect(page.locator("#firmware")).to_contain_text("holds no firmware")
         expect(page.locator("#download")).to_be_enabled()          # the good one is kept
-        expect(page.locator("#firmware")).to_contain_text("Install the demo")
+        expect(page.locator("#firmware")).to_contain_text("still installs the demo")
         expect(page.locator("#install")).to_be_enabled()
         page.set_input_files("#own-file", files=[str(ROOT / "release/DS213_scope.hex")])
         expect(page.locator("#firmware")).to_contain_text("SHA-256")
@@ -192,10 +229,10 @@ class Page(unittest.TestCase):
 
     def test_bundled_firmware_and_keyboard(self):
         page = self.open("")
-        expect(page.locator("#install")).to_have_text("Install revision 8")
-        page.focus("#keep summary")
+        expect(page.locator("#install")).to_have_attribute("title", "Installs revision 8")
+        page.focus("#wrong summary")
         page.keyboard.press("Enter")
-        expect(page.locator("#copy")).to_be_visible()
+        expect(page.locator("#wrong p").first).to_be_visible()
         self.healthy()
 
     def test_browser_without_folder_access_is_told(self):

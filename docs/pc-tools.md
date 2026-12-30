@@ -25,9 +25,17 @@ The controls include:
   change analog gain, calibration or permitted input voltage. C/D are digital
   inputs and have no analog probe-ratio selector. Restore a hidden analog input
   before setting its ratio.
-- **Acquire**, **Trigger**, **Generator**, **Tracks** and **Meters** panels;
+- **Acquire**, **Trigger**, **Tracks** and **Meters** panels;
   trigger source A/B/C/D, positions for all four tracks, and a draggable trigger
   level. A drag previews locally and writes its final level on release.
+- **Generator**: a line with what is really being sent, **Output on** / **Output off**, the OUT / FRQ waves, every
+  extra mode with its fields, and **Fire again** for one-shots. Changing OUT or FRQ switches the output on.
+- **Analysis views**: open a view on the scope, read its results live and close it. **Show the scope's screen** fetches
+  the real picture (about 7 s), because plots such as the spectrum exist only there.
+- **Frequency response**: the sweep of [`bode.py`](#frequency-response-bodepy) with a plot and CSV. It holds the link for
+  up to a minute. **Stop**, **Output off** or closing the page still puts the settings back; killing `gui.py` does not.
+- **Backup**: write `BACKUP.BIN` on the scope's disk, or put its settings back and restart. Press **release USB** before
+  copying the file: the page locks the disk.
 - **Advanced controls** for XNP and T_0, a coarse battery state (not volts or a
   percentage), and **Cursors & settings** for V/T cursors and guarded PAGE/NAV.
 - **Device settings** for backlight (10–100%), volume (0–100%), standby
@@ -104,8 +112,8 @@ wall-clock strip (`--view strip`). A recorded 1 kHz sine, plotted:
 ![Gain against frequency of a simulated low-pass](screenshots/bode.png)
 
 Shows how much a filter or amplifier passes at each frequency. Connect OUT to the circuit's input, put
-CH A on that same input and CH B on the circuit's output, share the ground, then run on the PC (close the
-browser GUI first):
+CH A on that same input and CH B on the circuit's output, share the ground, then use the browser scope's panel, or
+close that page and run:
 
 ```bash
 python3 DS213-TRAFOIA/host/bode.py             # writes bode.csv and bode.png
@@ -125,7 +133,20 @@ OUT is 0 to 3 V, so power the circuit first and never connect anything that driv
   Not yet measured on the scope.
 - **Limits.** Because of DC coupling, a small signal riding on a DC level stays on a coarse range. A low-pass
   filter keeps OUT's 1.5 V DC level, so expect poor accuracy below about -35 dB. A point marked
-  "below resolution" is an upper limit. Gain only, no phase. Not yet tried on real hardware.
+  "below resolution" is an upper limit. Gain only, no phase. The sweep, Stop and the return
+  of the settings were run on a real scope on 2026-12-30; gain figures from a real circuit were not.
+
+## The AI guide on the scope's disk
+
+`DS213AI.MD` tells an AI assistant how to work the scope safely, and `DS213PC.ZIP` holds the tools it needs, so both
+travel with the scope. `flash_usb.py` writes them after an install (`--no-ai-files` leaves them out), the installer page has
+a button for it, and this does it by hand:
+
+```bash
+python3 tools/usb_files/make_ai_files.py E:/       # the scope's disk, or any folder
+```
+
+Then tell the assistant: "read DS213AI.MD on the scope's disk". The files take 140 KB of the 8 MB and can be deleted.
 
 ## Using the scope from an LLM
 

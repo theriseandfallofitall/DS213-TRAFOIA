@@ -159,7 +159,7 @@
   /* Is the picked folder the update (DFU) disk? A browser cannot read a disk's name, so this
      refuses anything that holds what the scope's normal disk holds, a named folder (a Windows drive
      has no name here, other systems give the disk's own) and a disk that already took a file. */
-  const SCOPE_FILE = /^(BACKUP\.BIN|(LOGO|BOOT)\.BMP|WAVE\d\.TXT|IMAGE\d*\.BMP|SGNAL\d*\.(BUF|CSV)|TRACK\d*\.DAT|.*\.PRM|.*\.BAK)$/i;
+  const SCOPE_FILE = /^(BACKUP\.BIN|DS213AI\.MD|DS213PC\.ZIP|(LOGO|BOOT)\.BMP|WAVE\d\.TXT|IMAGE\d*\.BMP|SGNAL\d*\.(BUF|CSV)|TRACK\d*\.DAT|.*\.PRM|.*\.BAK)$/i;
   async function checkUpdateDisk(dir, backedUp = []) {
     const copied = new Set(backedUp.map((f) => f.path.toUpperCase()));
     const others = [];
@@ -228,6 +228,22 @@
     return result === "accepted" && tooFast ? "unknown" : result;
   }
 
+  /* Small files for the scope's normal disk. Says whether the folder looks like that disk: a new one can be empty. */
+  async function putFiles(dir, files) {
+    if (/^DFU/i.test(dir.name)) throw new Error("That is the DFU disk. Switch the scope off and on, then pick its normal disk.");
+    let known = false;
+    for await (const [name] of dir.entries()) {
+      known = known || SCOPE_FILE.test(name);
+      if (/^_?DS213\.(HEX|RDY|ERR|NOT)$/i.test(name) || name === "._.Trashes")
+        throw new Error("This looks like the DFU disk. Switch the scope off and on, then pick its normal disk.");
+    }
+    for (const f of files) {
+      const copy = await write(dir, f.name, f.bytes);
+      if (!same(await read(copy), f.bytes)) throw new Error(`${f.name} does not read back as written. Try again.`);
+    }
+    return known;
+  }
+
   /* After the install: BACKUP.BIN made by the new firmware shows what is in the chip. */
   async function verifyInstall(source, hex, before) {
     let bytes;
@@ -246,7 +262,7 @@
 
   const api = { FLASH, FLASH_SIZE, APP, APP_END, SECTOR, FILE_SIZE, BOOT_SIZE, LICENCE_AT, OUT_NAME,
     crc32, sha256, hex8, parseHex, licenceOf, checkBackup, compareApp, listFiles, backUp,
-    checkUpdateDisk, updateFile, writeFirmware, updateResult, verifyInstall, read, write };
+    checkUpdateDisk, updateFile, writeFirmware, updateResult, putFiles, verifyInstall, read, write };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.DS213 = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

@@ -18,14 +18,14 @@ main { max-width: 68rem; margin: 0 auto; padding: clamp(1rem, 4vw, 3.5rem) max(1
 @keyframes sweep { to { stroke-dashoffset: -100; } }
 .glass text { fill: var(--light); font: 600 25px ui-monospace, Consolas, Menlo, monospace; letter-spacing: 1px; }
 h1 { font-size: clamp(1.9rem, 4vw, 2.7rem); line-height: 1.1; margin: 0 0 1.2rem; text-wrap: balance; }
-ol { margin: 0; padding-left: 1.6rem; }
+ol, ul { margin: 0; padding-left: 1.6rem; }
 li { margin: 0 0 1.1rem; padding-left: .3rem; color: var(--dim); }
 li::marker { color: var(--trace); font-weight: 700; }
 li strong { display: block; color: var(--text); font-size: 1.12rem; }
 button { font: inherit; font-weight: 600; line-height: 1.2; min-height: 2.75rem; padding: .6rem 1.1rem; border-radius: 10px;
   border: 1px solid var(--rim); background: var(--glass); color: var(--light); cursor: pointer; }
 button:hover:not(:disabled) { border-color: var(--trace); }
-#install { display: block; width: 100%; margin-top: .8rem; min-height: 3.75rem; font-size: 1.3rem; border-radius: 14px;
+#install, .jump { display: block; width: 100%; margin-top: .8rem; min-height: 3.75rem; font-size: 1.3rem; border-radius: 14px;
   background: var(--trace); border-color: var(--trace); color: #04200d; }
 #install:hover:not(:disabled) { background: var(--light); }
 button:disabled, #install:disabled { background: var(--glass); border-color: var(--grid); color: var(--dim); cursor: default; }
@@ -33,7 +33,20 @@ button:disabled, #install:disabled { background: var(--glass); border-color: var
 [role="status"] p { margin: .6rem 0 0; overflow-wrap: anywhere; }
 .good { color: var(--trace); } .bad { color: var(--bad); } .note { color: var(--note); }
 #status { font-weight: 600; }
-.more, .foot { grid-column: 1 / -1; }
+.more, .foot, .gallery, .install { grid-column: 1 / -1; }
+.jump { text-align: center; text-decoration: none; font-weight: 600; padding: 1.05rem; }
+.intro li { margin-bottom: .45rem; color: var(--text); }
+.gallery { min-width: 0; }
+.slides { display: flex; gap: 1rem; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: .6rem; scrollbar-color: var(--rim) transparent; }
+.slides figure { flex: 0 0 min(82%, 20rem); margin: 0; scroll-snap-align: start; }
+.slides img { width: 100%; height: auto; display: block; border: 1px solid var(--rim); border-radius: 12px; image-rendering: pixelated; }
+.slides figcaption { margin-top: .4rem; font-size: .95rem; }
+.slider { display: flex; justify-content: center; gap: .6rem; margin: .6rem 0 0; }
+.install { max-width: 46rem; width: 100%; margin: 0 auto; scroll-margin-top: 1rem; }
+.install h2 { margin-top: 0; }
+.keep { border: 1px solid var(--rim); border-radius: 14px; padding: 1.2rem 1.3rem .4rem; margin-bottom: 2rem; }
+#copy { width: 100%; }
+#ai { display: block; margin-top: .8rem; }
 h2 { font-size: 1.5rem; margin: 1.6rem 0 .8rem; }
 .more details:first-of-type { border-top: 1px solid var(--grid); }
 .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 1rem; }

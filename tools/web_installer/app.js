@@ -11,10 +11,11 @@
 
   /* the demo and the tests swap these for in-memory folders */
   const pickers = demo
-    ? { scope: async () => bench.scope, dest: async () => bench.computer, dfu: async () => bench.update }
+    ? { scope: async () => bench.scope, scopeToWrite: async () => bench.scope, dest: async () => bench.computer, dfu: async () => bench.update }
     : {
       scope: () => window.showDirectoryPicker({ id: "ds213-scope", mode: "read" }),
       dest: () => window.showDirectoryPicker({ id: "ds213-backup", mode: "readwrite" }),
+      scopeToWrite: () => window.showDirectoryPicker({ id: "ds213-scope", mode: "readwrite" }),
       dfu: () => window.showDirectoryPicker({ id: "ds213-update", mode: "readwrite" }),
     };
   window.DS213App = { pickers, state, refresh };
@@ -33,6 +34,7 @@
     $("install").disabled = $("verify").disabled = !able || state.busy || !state.firmware;
     $("factory").disabled = !able || state.busy || !state.factory;
     $("copy").disabled = !able || state.busy;
+    $("ai").disabled = !able || state.busy || !window.DS213_AI;
     $("download").disabled = !state.firmware;
     $("own-file").disabled = state.busy;
   }
@@ -55,12 +57,14 @@
       const sum = await DS.sha256(bytes);
       if (expected && sum !== expected) throw new Error("its checksum does not match, do not use it.");
       state.firmware = { bytes, hex: DS.parseHex(bytes) };
-      $("install").textContent = `Install ${version}`;
-      say("firmware", [`Ready: ${name}`, `SHA-256: ${sum}`].concat(expected || demo ? [] :
+      state.version = version;
+      $("install").textContent = "Unlock the new features";
+      $("install").title = `Installs ${version}`;
+      say("firmware", [`Ready: ${name}`, `The button installs ${version}.`, `SHA-256: ${sum}`].concat(expected || demo ? [] :
         ["This is your own file. The page cannot tell whether it is for the DS213."]));
     } catch (error) {
       say("firmware", [`${name}: ${error.message}`].concat(state.firmware ?
-        [`Not used. The button still says what it installs: ${$("install").textContent}.`] : []), "bad");
+        [`Not used. The button still installs ${state.version}.`] : []), "bad");
       if (!state.firmware) say("status", "There is no good firmware file. See Another firmware file below.", "bad");
     }
     refresh();
@@ -123,7 +127,7 @@
     }
     const dest = await pickers.dest(), source = state.scope;
     state.scope = null;
-    $("copy").textContent = "Copy the scope's disk";
+    $("copy").textContent = "Back up the scope's disk";
     const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
     const copy = state.copy = await DS.backUp(source, dest, stamp, (text) => say("copy-status", text));
     const lines = [`Copied and checked ${copy.files.length} file(s) into ${copy.folderName}. Keep it private.`];
@@ -133,6 +137,42 @@
     if (!copy.looksLikeScope) lines.push("Warning: this may not be the scope's disk. Check what you picked.");
     say("copy-status", lines, copy.backupError || !copy.looksLikeScope ? "note" : "good");
   }));
+
+  $("ai").addEventListener("click", () => job("ai-status", async () => {
+    say("ai-status", "Pick the scope's normal disk (8 MB).");
+    const dir = await pickers.scopeToWrite();
+    say("ai-status", "Writing. Leave the scope plugged in.", "note");
+    const files = window.DS213_AI.map((f) => ({ name: f.name, bytes: Uint8Array.from(atob(f.base64), (c) => c.charCodeAt(0)) }));
+    if (await DS.putFiles(dir, files))
+      say("ai-status", `Done. Tell your AI assistant to read ${files[0].name} on the scope's disk.`, "good");
+    else
+      say("ai-status", [`${files.map((f) => f.name).join(" and ")} are in the folder you picked.`,
+        "Check that it is the scope's disk: it holds no file that shows it."], "note");
+  }));
+
+  /* the gallery moves on by itself until someone takes over */
+  const slides = $("slides"), still = matchMedia("(prefers-reduced-motion: reduce)");
+  let playing = !still.matches, over = false;
+  const slide = (by) => {
+    const step = slides.children[1].offsetLeft - slides.children[0].offsetLeft, end = slides.scrollWidth - slides.clientWidth;
+    let to = slides.scrollLeft + by * step;
+    if (by > 0 && slides.scrollLeft >= end - 4) to = 0;
+    if (by < 0 && slides.scrollLeft <= 4) to = end;
+    slides.scrollTo({ left: to, behavior: still.matches ? "auto" : "smooth" });
+  };
+  const play = (on) => {
+    playing = on;
+    $("play").textContent = on ? "Pause" : "Play";
+  };
+  play(playing);
+  $("play").addEventListener("click", () => play(!playing));
+  $("next-slide").addEventListener("click", () => { play(false); slide(1); });
+  $("back-slide").addEventListener("click", () => { play(false); slide(-1); });
+  for (const kind of ["pointerdown", "wheel", "keydown"]) slides.addEventListener(kind, () => play(false), { passive: true });
+  slides.addEventListener("focusin", () => play(false));
+  slides.addEventListener("pointerenter", () => { over = true; });
+  slides.addEventListener("pointerleave", () => { over = false; });
+  setInterval(() => { if (playing && !over && !document.hidden) slide(1); }, 3500);
 
   $("verify").addEventListener("click", () => job("verify-status", async () => {
     const dir = await pickers.scope();

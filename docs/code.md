@@ -24,6 +24,7 @@ One row per support script in this repo.
 | `tools/checks/nano_fixture/nano_fixture.ino` | Arduino Nano (ATmega328P) deterministic UART/SPI/I²C source fixture for decoder loopback checks; idle after reset. |
 | `tools/checks/nano_loopback.py` | Serial-arms the Nano fixture, runs headless DS213 decoder cases, verifies expected bytes, restores settings, and disarms in `finally`. |
 | `tools/screenshots/generate_public_gui_screenshot.py` | Generate a synthetic GUI screenshot for the README using only demo data. |
+| `tools/screenshots/gui_panel_shots.py` | Pictures of the browser scope's generator, analysis, frequency response and backup panels, synthetic data only. |
 | `tools/screenshots/test_generate_public_gui_screenshot.py` | Device-free regressions for screenshot host/port guards and render readiness. |
 | `tools/checks/test_boot_logo.py` | Run the firmware's boot picture writer (`BootLogo.c`) on the PC: it must touch only its own flash pages, also when it is cut off. |
 | `tools/checks/boot_logo_host.h` | Stand-in flash that `test_boot_logo.py` builds `BootLogo.c` against. |
@@ -39,6 +40,7 @@ One row per support script in this repo.
 | `tools/web_installer/core.js` | Its checks and file work, without page code. |
 | `tools/web_installer/fake.js` | In-memory disks that follow the real bootloader's rules, and made-up data, for the demo and tests. |
 | `tools/usb_files/make_usb_files.py` | Make `LOGO.BMP` from any picture, or `WAVEn.TXT` from a CSV file or a built-in shape, for the scope's USB disk. |
+| `tools/usb_files/make_ai_files.py` | Make `DS213AI.MD` (from the `ds213-control` skill) and `DS213PC.ZIP` for the scope's USB disk. |
 | `tools/usb_files/test_usb_files.py` | Device-free check that those files load in the firmware's own readers. |
 
 The firmware-on-PC tests need a host C compiler (gcc or clang) and skip themselves without one.

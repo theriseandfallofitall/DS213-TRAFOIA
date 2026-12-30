@@ -469,6 +469,8 @@ def main(argv=None):
     ap.add_argument("--no-backup", action="store_true", help="flash without a backup")
     ap.add_argument("--backup-only", action="store_true", help="make the backup and stop")
     ap.add_argument("--restore", metavar="FOLDER", help="put back what a backup folder holds")
+    ap.add_argument("--no-ai-files", action="store_true",
+                    help="do not put the AI guide (DS213AI.MD, DS213PC.ZIP) on the scope's disk")
     ap.add_argument("--restore-disk", action="store_true", help="with --restore: overwrite the disk too")
     a = ap.parse_args(argv)
     if a.restore_disk and not a.restore:
@@ -496,7 +498,21 @@ def main(argv=None):
                              "--no-backup.")
         folder = new_backup_folder(a.backup_dir)
         before = back_up(folder)
-    return install(a.hexfile, a.button, folder, before)
+    failed = install(a.hexfile, a.button, folder, before)
+    if not failed and not a.no_ai_files:
+        put_ai_files()
+    return failed
+
+
+def put_ai_files():
+    """The guide for AI assistants, on the scope's own disk. The install stands without it."""
+    try:
+        sys.path.insert(0, str(HERE.parents[1] / "tools" / "usb_files"))
+        import make_ai_files
+        disk = scope_disk()                            # \\.\E:
+        print("on the scope's disk for AI assistants:", ", ".join(make_ai_files.put(Path(disk[-2:] + "\\"))))
+    except (OSError, SystemExit, ImportError) as error:
+        print(f"the AI guide was not written ({error}). Later: python tools/usb_files/make_ai_files.py <scope disk>")
 
 
 def install(hexfile, button, folder=None, before=None):

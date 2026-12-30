@@ -29,7 +29,7 @@ def main(out):
             page.screenshot(path=out / f"{name}-start.png", full_page=True)
             page.click("#install")
             expect(page.locator("#status")).to_contain_text("Installed")
-            page.click("#keep summary")
+            page.click("#wrong summary")
             page.screenshot(path=out / f"{name}-done.png", full_page=True)
             wide = page.evaluate("document.documentElement.scrollWidth")
             print(f"{name}: page width {wide} in a {width} window")

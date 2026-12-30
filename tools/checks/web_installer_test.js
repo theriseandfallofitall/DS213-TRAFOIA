@@ -182,6 +182,19 @@ test("after the install: firmware, bootloader and licence are compared", async (
   await assert.rejects(DS.verifyInstall(new Fake.MemDir("x"), hex, null), /No BACKUP.BIN/);
 });
 
+test("the AI files go on the scope's normal disk only", async () => {
+  const b = Fake.bench(), files = [{ name: "DS213AI.MD", bytes: new Uint8Array([1, 2]) }];
+  assert.equal(await DS.putFiles(b.scope, files), true);
+  assert.equal(await DS.putFiles(new Fake.MemDir("Documents"), files), false);
+  assert.deepEqual([...b.scope.items.get("DS213AI.MD").bytes], [1, 2]);
+  await assert.rejects(DS.putFiles(b.update, files), /DFU disk/);
+  await assert.rejects(DS.putFiles(new Fake.MemDir("", { "DS213.RDY": new Uint8Array(0) }), files), /DFU disk/);
+  assert.equal((await DS.checkUpdateDisk(new Fake.MemDir("", { "DS213AI.MD": new Uint8Array(1) }))).ok, false);
+  const bad = new Fake.MemDir("");
+  bad.spoil = (all) => all.fill(0);
+  await assert.rejects(DS.putFiles(bad, files), /does not read back/);
+});
+
 test("the release firmware passes the page's own check", () => {
   const file = process.argv[2] || path.join(__dirname, "../../release/DS213_scope.hex");
   assert.ok(DS.parseHex(new Uint8Array(fs.readFileSync(file))).count > 1000);

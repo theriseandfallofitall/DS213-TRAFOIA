@@ -176,7 +176,7 @@ Open with the View card (dial 1 picks, Ch opens). The View field also switches.
 
 | Step | You should see |
 |---|---|
-| Open the [installer page](https://theriseandfallofitall.github.io/DS213-TRAFOIA/) in Edge, then in Chrome on macOS and Linux. Follow its three steps. | "Installed", and revision 8 starts. |
+| Open the [installer page](https://theriseandfallofitall.github.io/DS213-TRAFOIA/) in Edge, then in Chrome on macOS and Linux. Follow its steps, also *Add the AI guide*. | "Installed", and revision 8 starts. `DS213AI.MD` and `DS213PC.ZIP` are on its normal disk. |
 | Run `python DS213-TRAFOIA/host/flash_usb.py --backup-only` and compare `flash.bin` with `release/DS213_scope.hex`, or use *Check every byte afterwards* on the page. | No byte differs. The page's own message is not proof. |
 
 ## PC link
